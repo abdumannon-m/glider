@@ -45,12 +45,12 @@ final class Overlay {
 
     func pulse(at p: CGPoint) {
         guard let (view, local) = locate(p) else { return }
-        view.clickBurst(at: local)
+        view.ring(at: local, label: nil, color: .white, radius: 16, hold: 0.25)
     }
 
     func pointAt(_ p: CGPoint, label: String) {
         guard let (view, local) = locate(p) else { return }
-        view.reticle(at: local, label: label, hold: 4)
+        view.ring(at: local, label: label, color: NSColor(calibratedRed: 1, green: 0.78, blue: 0.3, alpha: 1), radius: 30, hold: 4)
     }
 
     func clear() { windows.values.forEach { $0.1.clearAll() } }
@@ -83,12 +83,11 @@ final class OverlayView: NSView {
         glowLayer.colors = [
             NSColor.clear.cgColor,
             NSColor.clear.cgColor,
-            NSColor(calibratedRed: 0.24, green: 0.72, blue: 1.0, alpha: 0.22).cgColor,
-            NSColor(calibratedRed: 0.42, green: 0.34, blue: 0.98, alpha: 0.26).cgColor,
+            NSColor(calibratedRed: 0.35, green: 0.75, blue: 1, alpha: 0.28).cgColor,
         ]
-        glowLayer.locations = [0, 0.84, 0.94, 1]
+        glowLayer.locations = [0, 0.82, 1]
         glowLayer.startPoint = CGPoint(x: 0.5, y: 0.5)
-        glowLayer.endPoint = CGPoint(x: 1.04, y: 1.04)
+        glowLayer.endPoint = CGPoint(x: 1.05, y: 1.05)
         glowLayer.opacity = 0
 
         buildGliderWingPointer()
@@ -244,96 +243,42 @@ final class OverlayView: NSView {
         }
     }
 
-    /// Dual cyan-violet sonar burst + subtle tactile dip on the Glider wing when clicking.
-    func clickBurst(at p: CGPoint) {
+    /// Original clean ring highlight for clicks and "point at ..." callouts.
+    func ring(at p: CGPoint, label: String?, color: NSColor, radius: CGFloat, hold: Double) {
         let dip = CAKeyframeAnimation(keyPath: "transform.scale")
-        dip.values = [1.0, 0.86, 1.03, 1.0]
+        dip.values = [1.0, 0.88, 1.02, 1.0]
         dip.keyTimes = [0, 0.35, 0.75, 1.0]
-        dip.duration = 0.22
+        dip.duration = 0.20
         pointer.add(dip, forKey: "tap")
 
-        let specs: [(NSColor, CGFloat, Double)] = [
-            (NSColor(calibratedRed: 0.26, green: 0.86, blue: 1.0, alpha: 1), 18, 0.26),
-            (NSColor(calibratedRed: 0.44, green: 0.38, blue: 1.0, alpha: 0.85), 26, 0.34),
-        ]
-        for (color, radius, dur) in specs {
-            let ring = CAShapeLayer()
-            ring.position = p
-            ring.path = CGPath(ellipseIn: CGRect(x: -radius, y: -radius, width: 2 * radius, height: 2 * radius), transform: nil)
-            ring.fillColor = color.withAlphaComponent(0.10).cgColor
-            ring.strokeColor = color.cgColor
-            ring.lineWidth = 2.0
-            layer?.insertSublayer(ring, below: pointer)
-            transientLayers.append(ring)
-
-            let scale = CABasicAnimation(keyPath: "transform.scale")
-            scale.fromValue = 0.25
-            scale.toValue = 1.05
-            scale.duration = dur
-            scale.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            scale.fillMode = .forwards
-            scale.isRemovedOnCompletion = false
-
-            let fade = CABasicAnimation(keyPath: "opacity")
-            fade.fromValue = 0.95
-            fade.toValue = 0
-            fade.duration = dur
-            fade.fillMode = .forwards
-            fade.isRemovedOnCompletion = false
-
-            ring.add(scale, forKey: "scale")
-            ring.add(fade, forKey: "fade")
-            DispatchQueue.main.asyncAfter(deadline: .now() + dur + 0.05) { [weak self, weak ring] in
-                guard let ring else { return }
-                ring.removeFromSuperlayer()
-                self?.transientLayers.removeAll { $0 === ring }
-            }
-        }
-    }
-
-    /// Clean cyan-indigo highlight reticle + dark glass callout pill for "point at ..." and Demo.
-    func reticle(at p: CGPoint, label: String?, hold: Double) {
-        let radius: CGFloat = 26
-        let accent = NSColor(calibratedRed: 0.28, green: 0.84, blue: 1.0, alpha: 1)
         let container = CALayer()
         let ring = CAShapeLayer()
-        ring.position = p
-        ring.path = CGPath(ellipseIn: CGRect(x: -radius, y: -radius, width: 2 * radius, height: 2 * radius), transform: nil)
-        ring.fillColor = accent.withAlphaComponent(0.10).cgColor
-        ring.strokeColor = accent.cgColor
-        ring.lineWidth = 2.4
-        ring.shadowColor = NSColor(calibratedRed: 0.42, green: 0.36, blue: 1.0, alpha: 1).cgColor
-        ring.shadowOpacity = 0.55
-        ring.shadowRadius = 6
-        ring.shadowOffset = .zero
+        ring.path = CGPath(ellipseIn: CGRect(x: p.x - radius, y: p.y - radius, width: 2 * radius, height: 2 * radius), transform: nil)
+        ring.fillColor = color.withAlphaComponent(0.12).cgColor
+        ring.strokeColor = color.cgColor
+        ring.lineWidth = 3
         container.addSublayer(ring)
-
         if let label, !label.isEmpty {
             let text = CATextLayer()
             text.string = label
-            text.fontSize = 12.5
-            text.font = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
-            text.foregroundColor = NSColor.white.cgColor
-            text.backgroundColor = NSColor(calibratedRed: 0.06, green: 0.08, blue: 0.14, alpha: 0.90).cgColor
-            text.borderColor = accent.withAlphaComponent(0.65).cgColor
-            text.borderWidth = 1.0
-            text.cornerRadius = 8
+            text.fontSize = 13
+            text.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
+            text.foregroundColor = NSColor.black.cgColor
+            text.backgroundColor = color.cgColor
+            text.cornerRadius = 6
             text.alignmentMode = .center
             text.contentsScale = window?.backingScaleFactor ?? 2
-            let width = min(320, CGFloat(label.count) * 7.6 + 22)
-            text.frame = CGRect(x: p.x - width / 2, y: p.y - radius - 32, width: width, height: 24)
+            let width = min(320, CGFloat(label.count) * 7.5 + 18)
+            text.frame = CGRect(x: p.x - width / 2, y: p.y - radius - 30, width: width, height: 22)
             container.addSublayer(text)
         }
         layer?.insertSublayer(container, below: pointer)
         transientLayers.append(container)
-
         let pop = CABasicAnimation(keyPath: "transform.scale")
-        pop.fromValue = 0.65
-        pop.toValue = 1.0
-        pop.duration = 0.20
-        pop.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        pop.fromValue = 0.6
+        pop.toValue = 1
+        pop.duration = 0.18
         ring.add(pop, forKey: "pop")
-
         DispatchQueue.main.asyncAfter(deadline: .now() + hold) { [weak self, weak container] in
             guard let container else { return }
             CATransaction.begin()
