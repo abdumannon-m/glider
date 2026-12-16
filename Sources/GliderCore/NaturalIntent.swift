@@ -218,7 +218,11 @@ public enum NaturalIntent: Equatable, Sendable {
         case "mute", "mute volume", "mute sound", "mute audio", "unmute sound", "unmute audio",
             "выключи звук", "без звука":
             self = .media(.mute); return
-        case "new tab", "open a new tab", "open new tab", "новая вкладка", "открой новую вкладку":
+        case "new tab", "open a new tab", "open new tab", "open up a new tab", "open up new tab",
+            "new tab in safari", "open a new tab in safari", "open new tab in safari",
+            "open up a new tab in safari", "open up a new tab in the safari", "open a new tab in the safari",
+            "new tab in chrome", "open a new tab in chrome", "open new tab in chrome",
+            "новая вкладка", "открой новую вкладку":
             self = .browserNav(.newTab); return
         case "close tab", "close this tab", "close the tab", "закрой вкладку", "закрой эту вкладку":
             self = .browserNav(.closeTab); return

@@ -2115,6 +2115,10 @@ final class Agent: ObservableObject {
             }
         }()
         recorder.recordRoute("exec", detail: "\(actionDetail) · \(SessionRedactor.sanitize(call.intent))")
+        if pending == nil, let panel = NSApp.windows.first(where: { $0 is GliderPanel }) as? GliderPanel, panel.isKeyWindow {
+            panel.allowKey = false
+            panel.resignKey()
+        }
         if let point { overlay.feedback(point, duration: actionSpeed.pointerDuration) }
         switch call.action {
         case .click(_, _, let button, let count):

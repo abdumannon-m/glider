@@ -4,8 +4,10 @@ import GliderCore
 import SwiftUI
 
 /// A floating voice pill that stays above all apps without pulling focus away from your work.
+/// Only becomes key window when an approval prompt or Settings sheet explicitly needs keyboard input.
 final class GliderPanel: NSPanel {
-    override var canBecomeKey: Bool { true }
+    var allowKey = false
+    override var canBecomeKey: Bool { allowKey }
     override var canBecomeMain: Bool { false }
 }
 
@@ -412,14 +414,24 @@ struct PanelView: View {
             .sheet(isPresented: $uiState.settingsOpen) { SettingsView().environmentObject(agent) }
             .onAppear { agent.refreshPermissions() }
             .onChange(of: uiState.settingsOpen) { _, open in
+                if let panel = NSApp.windows.first(where: { $0 is GliderPanel }) as? GliderPanel {
+                    panel.allowKey = open || agent.pending != nil
+                    if open {
+                        panel.makeKey()
+                    } else if agent.pending == nil && panel.isKeyWindow {
+                        panel.resignKey()
+                    }
+                }
                 if !open { uiState.onHitRectChange?() }
             }
             .onChange(of: agent.pending?.id) { _, id in
-                let panel = NSApp.windows.first { $0 is GliderPanel }
+                let panel = NSApp.windows.first { $0 is GliderPanel } as? GliderPanel
                 if id == nil {
-                    if panel?.isKeyWindow == true { panel?.resignKey() }
+                    panel?.allowKey = uiState.settingsOpen
+                    if !uiState.settingsOpen && panel?.isKeyWindow == true { panel?.resignKey() }
                 } else {
                     askedAt = Date()
+                    panel?.allowKey = true
                     panel?.makeKey()
                     AccessibilityNotification.Announcement("Glider needs approval. Return allows, Escape declines.").post()
                 }

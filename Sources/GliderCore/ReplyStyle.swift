@@ -458,7 +458,7 @@ public enum ChatQuestionDetector {
         "define ", "convert ", "is it true ", "is there ", "are there ", "do you know ",
         "can you explain ", "can you tell me ", "can you solve ", "can you answer ", "can you write ",
         "can you ", "could you ", "write me ", "give me ", "suggest ", "compare ", "summarize ",
-        "what does ", "what did ", "which ", "translate ",
+        "what does ", "what did ", "which ", "translate ", "what's up", "what up", "how are you",
         "сколько будет ", "сколько ", "помоги решить ", "объясни ", "что такое ", "кто такой ", "расскажи ",
     ]
 

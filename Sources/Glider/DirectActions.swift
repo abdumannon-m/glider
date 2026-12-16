@@ -155,8 +155,31 @@ extension Agent {
 
         case .browserNav(let nav):
             let zoomOnly = (nav == .zoomIn || nav == .zoomOut || nav == .resetZoom)
-            guard let focus, permissions.control, (zoomOnly || Self.browserIDs.contains(focus.bundle)) else {
-                return zoomOnly ? "Allow Accessibility to zoom." : "Focus a supported browser first."
+            guard permissions.control else {
+                return zoomOnly ? "Allow Accessibility to zoom." : "Allow Accessibility for browser shortcuts."
+            }
+            if pending == nil, let panel = NSApp.windows.first(where: { $0 is GliderPanel }) as? GliderPanel, panel.isKeyWindow {
+                panel.allowKey = false
+                panel.resignKey()
+            }
+            var activeFocus = focus
+            if !zoomOnly && (activeFocus == nil || !Self.browserIDs.contains(activeFocus!.bundle)) {
+                if nav == .newTab,
+                    let runningBrowser = NSWorkspace.shared.runningApplications.first(where: {
+                        $0.activationPolicy == .regular && !$0.isTerminated && Self.browserIDs.contains($0.bundleIdentifier ?? "")
+                    })
+                {
+                    _ = runningBrowser.activate(options: [])
+                    for _ in 0..<10 {
+                        try check(token)
+                        if runningBrowser.isActive { break }
+                        try await Task.sleep(for: .milliseconds(25))
+                    }
+                    activeFocus = Focus()
+                }
+            }
+            guard let activeFocus, (zoomOnly || Self.browserIDs.contains(activeFocus.bundle)) else {
+                return "Focus a supported browser first."
             }
             let combo: String
             switch nav {
@@ -177,7 +200,7 @@ extension Agent {
                 try await review("Press \(combo)?", token)
                 try check(token)
             }
-            guard focus.valid() else { throw CancellationError() }
+            guard activeFocus.valid() else { throw CancellationError() }
             phase = .acting
             windowIndex.reset()
             times.mark(.dispatch)
