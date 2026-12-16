@@ -69,26 +69,27 @@ final class Overlay {
 
 final class OverlayView: NSView {
     private let pointer = CALayer()
-    private let glowLayer = CAGradientLayer()
+    private let borderHost = CALayer()
+    private let crispBorder = CALayer()
+    private let crispMask = CAShapeLayer()
+    private let crispBeam = CAGradientLayer()
+    private let softBorder = CALayer()
+    private let softMask = CAShapeLayer()
+    private let softBeam = CAGradientLayer()
     private var transientLayers: [CALayer] = []
 
-    var glow = false { didSet { glowLayer.opacity = glow ? 1 : 0 } }
+    var glow = false {
+        didSet {
+            guard glow != oldValue else { return }
+            updateBorderBeamState()
+        }
+    }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        layer?.addSublayer(glowLayer)
-        glowLayer.frame = bounds
-        glowLayer.type = .radial
-        glowLayer.colors = [
-            NSColor.clear.cgColor,
-            NSColor.clear.cgColor,
-            NSColor(calibratedRed: 0.35, green: 0.75, blue: 1, alpha: 0.28).cgColor,
-        ]
-        glowLayer.locations = [0, 0.82, 1]
-        glowLayer.startPoint = CGPoint(x: 0.5, y: 0.5)
-        glowLayer.endPoint = CGPoint(x: 1.05, y: 1.05)
-        glowLayer.opacity = 0
+        buildBorderBeam()
+        layer?.addSublayer(borderHost)
 
         buildGliderWingPointer()
         pointer.opacity = 0
@@ -96,6 +97,102 @@ final class OverlayView: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    /// Builds a calm, thin screen-edge border with a subtle blue light gliding smoothly in one direction.
+    /// Easy on the eyes for long sessions while clearly showing Glider is active.
+    private func buildBorderBeam() {
+        borderHost.opacity = 0
+
+        let beamColors: [CGColor] = [
+            NSColor(calibratedRed: 0.29, green: 0.59, blue: 0.96, alpha: 0.14).cgColor,
+            NSColor(calibratedRed: 0.34, green: 0.66, blue: 1.00, alpha: 0.28).cgColor,
+            NSColor(calibratedRed: 0.44, green: 0.75, blue: 1.00, alpha: 0.48).cgColor,
+            NSColor(calibratedRed: 0.58, green: 0.84, blue: 1.00, alpha: 0.72).cgColor,
+            NSColor(calibratedRed: 0.34, green: 0.66, blue: 1.00, alpha: 0.22).cgColor,
+            NSColor(calibratedRed: 0.29, green: 0.59, blue: 0.96, alpha: 0.14).cgColor,
+            NSColor(calibratedRed: 0.29, green: 0.59, blue: 0.96, alpha: 0.14).cgColor,
+        ]
+        let beamLocations: [NSNumber] = [0.0, 0.10, 0.17, 0.21, 0.25, 0.30, 1.0]
+
+        func configureBeam(_ beam: CAGradientLayer) {
+            beam.type = .conic
+            beam.colors = beamColors
+            beam.locations = beamLocations
+            beam.startPoint = CGPoint(x: 0.5, y: 0.5)
+            beam.endPoint = CGPoint(x: 1.0, y: 0.5)
+        }
+
+        // Tight soft feather hugging only the edge (no hazy wash into screen content).
+        configureBeam(softBeam)
+        softMask.fillColor = nil
+        softMask.strokeColor = NSColor.white.cgColor
+        softMask.lineWidth = 5.5
+        softBorder.opacity = 0.26
+        softBorder.addSublayer(softBeam)
+        softBorder.mask = softMask
+        borderHost.addSublayer(softBorder)
+
+        // Crisp, subtle 2.4pt perimeter hairline carrying the directional light sheen.
+        configureBeam(crispBeam)
+        crispMask.fillColor = nil
+        crispMask.strokeColor = NSColor.white.cgColor
+        crispMask.lineWidth = 2.4
+        crispBorder.addSublayer(crispBeam)
+        crispBorder.mask = crispMask
+        borderHost.addSublayer(crispBorder)
+
+        layoutBorderBeam()
+    }
+
+    private func layoutBorderBeam() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        borderHost.frame = bounds
+        softBorder.frame = bounds
+        crispBorder.frame = bounds
+
+        let side = ceil(hypot(bounds.width, bounds.height)) + 8
+        let beamBounds = CGRect(x: 0, y: 0, width: side, height: side)
+        let center = CGPoint(x: bounds.midX, y: bounds.midY)
+        for beam in [softBeam, crispBeam] {
+            beam.bounds = beamBounds
+            beam.position = center
+        }
+
+        let insetCrisp = bounds.insetBy(dx: 1.2, dy: 1.2)
+        crispMask.frame = bounds
+        crispMask.path = CGPath(roundedRect: insetCrisp, cornerWidth: 10, cornerHeight: 10, transform: nil)
+
+        let insetSoft = bounds.insetBy(dx: 2.75, dy: 2.75)
+        softMask.frame = bounds
+        softMask.path = CGPath(roundedRect: insetSoft, cornerWidth: 11, cornerHeight: 11, transform: nil)
+        CATransaction.commit()
+    }
+
+    private func updateBorderBeamState() {
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(0.32)
+        borderHost.opacity = glow ? 1 : 0
+        CATransaction.commit()
+
+        if glow && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            let spin = CABasicAnimation(keyPath: "transform.rotation.z")
+            spin.fromValue = 0.0
+            spin.toValue = -Double.pi * 2.0  // smooth one-direction clockwise sweep
+            spin.duration = 7.5
+            spin.repeatCount = .infinity
+            spin.isRemovedOnCompletion = false
+            for beam in [softBeam, crispBeam] {
+                if beam.animation(forKey: "borderBeamSpin") == nil {
+                    beam.add(spin, forKey: "borderBeamSpin")
+                }
+            }
+        } else {
+            for beam in [softBeam, crispBeam] {
+                beam.removeAnimation(forKey: "borderBeamSpin")
+            }
+        }
+    }
 
     /// Builds Glider's signature swept delta-wing pointer whose sharp nose lands precisely at `(0, 0)`.
     private func buildGliderWingPointer() {
@@ -297,7 +394,7 @@ final class OverlayView: NSView {
 
     override func layout() {
         super.layout()
-        glowLayer.frame = bounds
+        layoutBorderBeam()
     }
 }
 
