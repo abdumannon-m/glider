@@ -39,9 +39,21 @@ final class Agent: ObservableObject {
 
     @Published var phase: Phase = .idle
     @Published var said = ""  // live transcript / current status
-    @Published var reply = ""  // Glider's persistent answer/reply shown in the reply bubble
-    @Published var replyIsAnswer = false  // true for informative answers so the bubble stays visible until dismissed
+    @Published var reply = ""  // Glider's persistent ChatGPT-style answer shown only for answers/explanations
+    @Published var replyIsAnswer = false
     @Published var replyID = 0
+    @Published var replyStyle: ReplyStyle = {
+        guard let data = UserDefaults.standard.data(forKey: "replyStyle"),
+            let decoded = try? JSONDecoder().decode(ReplyStyle.self, from: data)
+        else { return .default }
+        return decoded.clamped()
+    }() {
+        didSet {
+            if let data = try? JSONEncoder().encode(replyStyle) {
+                UserDefaults.standard.set(data, forKey: "replyStyle")
+            }
+        }
+    }
     @Published var queuedCount = 0  // number of follow-up voice commands queued while Glider is working
     @Published var activity: [String] = []  // last few actions
     @Published var micOn = UserDefaults.standard.object(forKey: "micOn") as? Bool ?? true {
@@ -500,8 +512,9 @@ final class Agent: ObservableObject {
         job = nil
         isExecutingCommand = false
         said = message
-        if !message.isEmpty {
-            replyIsAnswer = lastTurnWasAnswer || (message.count >= 55 && error == nil && !cancelled)
+        // Show the reply card ONLY for real Q&A / ChatGPT answers or longer explanations — never spam a bubble after routine actions.
+        if lastTurnWasAnswer && !message.isEmpty {
+            replyIsAnswer = true
             reply = message
             replyID += 1
         }
@@ -742,9 +755,7 @@ final class Agent: ObservableObject {
                             self.wakeFollowUpUntil = ProcessInfo.processInfo.systemUptime + 12.0
                             effective = wake.matched ? wake.command : clean
                             if effective.isEmpty {
-                                self.replyIsAnswer = false
-                                self.reply = "I’m listening — go ahead!"
-                                self.replyID += 1
+                                self.said = "I’m listening — go ahead!"
                                 scheduleContinueListening(160)
                                 return
                             }
@@ -879,6 +890,48 @@ final class Agent: ObservableObject {
         if strictConfirmations {
             guard expectedFocus?.valid() != false else { throw CancellationError() }
         }
+        // Voice-controlled reply card dismissal & live redesign ("make your output a little bit bigger and in different color").
+        if fixturePID == nil,
+            let styleAction = ReplyStyleCommand.parse(text, current: replyStyle, hasVisibleReply: replyIsAnswer && !reply.isEmpty)
+        {
+            switch styleAction {
+            case .dismiss:
+                recorder.recordRoute("reply_style", detail: "Dismiss")
+                dismissReply()
+                return "Dismissed."
+            case .reset:
+                recorder.recordRoute("reply_style", detail: "Reset")
+                replyStyle = .default
+                if !replyIsAnswer || reply.isEmpty {
+                    lastTurnWasAnswer = true
+                    return "Reset reply card to default style."
+                }
+                return "Reply style reset."
+            case .apply(let next):
+                recorder.recordRoute("reply_style", detail: "Local redesign")
+                replyStyle = next
+                if !replyIsAnswer || reply.isEmpty {
+                    lastTurnWasAnswer = true
+                    return "Updated reply style — how does this look?"
+                }
+                return "Updated reply style."
+            case .aiRedesign(let req):
+                if mode != .local, let key = KeyStore.load(), !key.isEmpty {
+                    recorder.recordRoute("reply_style_ai", detail: SessionRedactor.sanitize(req))
+                    phase = .thinking
+                    let styled = try await Router.styleReply(key, request: req, current: replyStyle)
+                    try check(token)
+                    times.mark(.reply)
+                    bill(styled.dollars)
+                    replyStyle = styled.style
+                    if !replyIsAnswer || reply.isEmpty {
+                        lastTurnWasAnswer = true
+                        return "Redesigned reply style — how does this look?"
+                    }
+                    return "Redesigned reply style."
+                }
+            }
+        }
         // Smart live-translating dictation & inline actions when an editable non-password field is focused
         // (e.g. "type I'm testing Glider, now continue in Russian how are you, now continue in Arabic see you tomorrow").
         if fixturePID == nil, !strictConfirmations, permissions.control, let focus {
@@ -969,6 +1022,30 @@ final class Agent: ObservableObject {
             guard fixturePID == nil else { throw CancellationError() }
             recorder.recordRoute("shortcut", detail: "\(action)")
             return try await shortcut(action, focus, token)
+        }
+        // Direct ChatGPT-style Q&A ("Hey Glider, can you help me find the solution for 35×10?", "Explain ...", "What did you just do?")
+        if fixturePID == nil, mode == .budget, let key = KeyStore.load(), !key.isEmpty,
+            let chatQ = ChatQuestionDetector.detect(text)
+        {
+            let pageText: String? = (chatQ.needsScreenContext && permissions.control)
+                ? focus.map { AX.visiblePageText(pid: $0.pid, maxChars: 2800) }
+                : nil
+            // If the user asked about the current screen and AX gave readable text (or no screen context is needed),
+            // answer directly with zero screenshot delay!
+            if !chatQ.needsScreenContext || (pageText?.count ?? 0) >= 20 {
+                recorder.recordRoute("chat_qa", detail: chatQ.needsScreenContext ? "with page text" : "direct")
+                phase = .thinking
+                let qa = try await Router.answerQuestion(
+                    key, question: chatQ.query, recentTurns: recentConversationLines(),
+                    pageText: pageText, appBundle: focus?.bundle)
+                try check(token)
+                times.mark(.reply)
+                bill(qa.dollars)
+                lastTurnWasAnswer = true
+                completed += 1
+                times.mark(.verified)
+                return qa.answer
+            }
         }
         if text.localizedCaseInsensitiveContains("turn "), let correction = ToggleCorrection(text) {
             guard let focus, permissions.control else { return "I need a visible switch to apply that correction." }

@@ -47,7 +47,7 @@ final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
 final class PanelController {
     /// The window never changes size. Everything moves inside it, driven by one SwiftUI animation,
     /// so there is no window jump to hide. Clicks pass straight through wherever nothing is drawn.
-    static let canvas = CGSize(width: 400, height: 560)
+    static let canvas = CGSize(width: 680, height: 640)
 
     let panel: GliderPanel
     let uiState = PanelUIState()
@@ -201,7 +201,7 @@ struct PanelView: View {
     }
 
     private var showReplyBubble: Bool {
-        replyShown && !agent.reply.isEmpty && !isExpanded && agent.pending == nil
+        replyShown && agent.replyIsAnswer && !agent.reply.isEmpty && !isExpanded && agent.pending == nil
     }
 
     private var popIn: AnyTransition {
@@ -211,18 +211,12 @@ struct PanelView: View {
             removal: .opacity.combined(with: .scale(scale: 0.92, anchor: .top)))
     }
 
-    /// Shows the reply. Full answers stay pinned until dismissed; short status confirmations fade cleanly.
+    /// Shows the reply card ONLY for real ChatGPT-style answers and explanations — stays pinned until dismissed.
     private func presentReply(_ text: String) {
         replyTimer?.cancel()
         copiedReply = false
-        guard !text.isEmpty else { replyShown = false; return }
+        guard agent.replyIsAnswer, !text.isEmpty else { replyShown = false; return }
         replyShown = true
-        guard !agent.replyIsAnswer else { return }
-        let words = Double(text.split(separator: " ").count)
-        replyTimer = Task {
-            try? await Task.sleep(for: .seconds(min(12, 6.0 + words * 0.35)))
-            if !Task.isCancelled { replyShown = false }
-        }
     }
 
     private var statusPill: some View {
@@ -273,107 +267,108 @@ struct PanelView: View {
         .accessibilityElement(children: .contain)
     }
 
+    private func styleColor(_ hex: String, fallback: Color) -> Color {
+        guard let (r, g, b) = ReplyStyle.rgb(hex) else { return fallback }
+        return Color(red: r, green: g, blue: b)
+    }
+
+    private func styleFontDesign(_ name: String) -> Font.Design {
+        switch name {
+        case "rounded": return .rounded
+        case "serif": return .serif
+        case "monospaced": return .monospaced
+        default: return .default
+        }
+    }
+
+    private func formattedReplyText(_ raw: String) -> Text {
+        if let attr = try? AttributedString(
+            markdown: raw,
+            options: AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        ) {
+            return Text(attr)
+        }
+        return Text(raw)
+    }
+
     private var replyBubble: some View {
-        let ink = Color.black.opacity(0.90)
-        return VStack(spacing: 3) {
-            Circle().fill(ink).frame(width: 8, height: 8)      // a little tail pointing back at Glider
-            if agent.replyIsAnswer {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 8) {
-                        Label("Glider", systemImage: "sparkles")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.68))
-                        Spacer()
-                        Button(action: {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(agent.reply, forType: .string)
-                            copiedReply = true
-                            Task {
-                                try? await Task.sleep(for: .seconds(1.5))
-                                copiedReply = false
-                            }
-                        }) {
-                            Label(copiedReply ? "Copied" : "Copy", systemImage: copiedReply ? "checkmark" : "doc.on.doc")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(.white.opacity(0.85))
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(Capsule().fill(.white.opacity(0.12)))
+        let s = agent.replyStyle
+        let bg = styleColor(s.backgroundHex, fallback: Color(red: 0.06, green: 0.07, blue: 0.11)).opacity(s.opacity)
+        let fg = styleColor(s.textHex, fallback: .white)
+        let accent = styleColor(s.accentHex, fallback: .accentBlue)
+        let chipBg = s.isLightBackground ? Color.black.opacity(0.08) : Color.white.opacity(0.12)
+        let border = s.isLightBackground ? accent.opacity(0.32) : accent.opacity(0.38)
+        let centered = s.alignment == "center"
+        let shape = RoundedRectangle(cornerRadius: CGFloat(s.cornerRadius), style: .continuous)
+        let charsPerLine = max(18.0, (s.cardWidth - 36.0) / (s.fontSize * 0.54))
+        let lineCount = agent.reply
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .reduce(0.0) { $0 + max(1.0, ceil(Double($1.count) / charsPerLine)) }
+        let fitsWithoutScroll = (lineCount * (s.fontSize * 1.48)) < (s.cardMaxHeight - 16)
+
+        let bodyText = formattedReplyText(agent.reply)
+            .font(.system(size: CGFloat(s.fontSize), weight: .regular, design: styleFontDesign(s.fontDesign)))
+            .foregroundStyle(fg)
+            .lineSpacing(max(3, CGFloat(s.fontSize) * 0.22))
+            .multilineTextAlignment(centered ? .center : .leading)
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: centered ? .center : .leading)
+            .fixedSize(horizontal: false, vertical: true)
+
+        return VStack(spacing: 4) {
+            Circle().fill(bg).overlay(Circle().strokeBorder(border, lineWidth: 0.75)).frame(width: 8, height: 8)
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    Label("Glider", systemImage: "sparkles")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(accent)
+                    Spacer()
+                    Button(action: {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(agent.reply, forType: .string)
+                        copiedReply = true
+                        Task {
+                            try? await Task.sleep(for: .seconds(1.5))
+                            copiedReply = false
                         }
-                        .buttonStyle(.plain)
-                        .help("Copy reply")
-                        Button(action: {
-                            replyTimer?.cancel()
-                            replyShown = false
-                            agent.dismissReply()
-                        }) {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 10, weight: .bold))
-                                .foregroundStyle(.white.opacity(0.75))
-                                .frame(width: 20, height: 20)
-                                .background(Circle().fill(.white.opacity(0.12)))
-                        }
-                        .buttonStyle(.plain)
-                        .help("Dismiss")
-                        .accessibilityLabel("Dismiss reply")
+                    }) {
+                        Label(copiedReply ? "Copied" : "Copy", systemImage: copiedReply ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(fg.opacity(0.85))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Capsule().fill(chipBg))
                     }
-                    ScrollView {
-                        Text(agent.reply)
-                            .font(.system(size: 14, weight: .regular))
-                            .foregroundStyle(.white)
-                            .lineSpacing(3)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .frame(maxHeight: 220)
-                    .fixedSize(horizontal: false, vertical: agent.reply.count < 260)
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12)
-                .frame(width: 344, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(ink))
-                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(.white.opacity(0.14), lineWidth: 1))
-                .shadow(color: .black.opacity(0.28), radius: 14, y: 6)
-            } else {
-                let font = NSFont.systemFont(ofSize: 14.5, weight: .medium)
-                let natural = (agent.reply as NSString).size(withAttributes: [.font: font]).width
-                let textWidth = min(290, ceil(natural) + 2)
-                HStack(alignment: .center, spacing: 8) {
-                    Text(agent.reply)
-                        .font(.system(size: 14.5, weight: .medium))
-                        .foregroundStyle(.white)
-                        .lineLimit(4)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(width: textWidth, alignment: .leading)
+                    .buttonStyle(.plain)
+                    .help("Copy reply")
                     Button(action: {
                         replyTimer?.cancel()
                         replyShown = false
                         agent.dismissReply()
                     }) {
                         Image(systemName: "xmark")
-                            .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(.white.opacity(0.65))
-                            .frame(width: 18, height: 18)
-                            .background(Circle().fill(.white.opacity(0.12)))
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(fg.opacity(0.75))
+                            .frame(width: 20, height: 20)
+                            .background(Circle().fill(chipBg))
                     }
                     .buttonStyle(.plain)
-                    .help("Dismiss")
+                    .help("Dismiss (or say “close reply”)")
                     .accessibilityLabel("Dismiss reply")
                 }
-                .padding(.leading, 14)
-                .padding(.trailing, 10)
-                .padding(.vertical, 9)
-                .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(ink))
-                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(.white.opacity(0.12), lineWidth: 1))
-                .shadow(color: .black.opacity(0.22), radius: 12, y: 5)
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    replyTimer?.cancel()
-                    replyShown = false
-                    agent.dismissReply()
+                if fitsWithoutScroll {
+                    bodyText
+                } else {
+                    ScrollView { bodyText }
+                        .frame(height: CGFloat(s.cardMaxHeight))
                 }
             }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 13)
+            .frame(width: CGFloat(s.cardWidth), alignment: .leading)
+            .background(shape.fill(bg))
+            .overlay(shape.strokeBorder(border, lineWidth: 1.1))
+            .shadow(color: .black.opacity(s.isLightBackground ? 0.16 : 0.30), radius: 16, y: 6)
         }
         .accessibilityLabel("Glider says: \(agent.reply)")
     }
@@ -406,6 +401,7 @@ struct PanelView: View {
             })
             .animation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.8), value: pillKind)
             .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.82), value: showReplyBubble)
+            .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.82), value: agent.replyStyle)
             .onChange(of: agent.replyID) { _, _ in presentReply(agent.reply) }
             .onChange(of: agent.reply) { _, r in presentReply(r) }
             .padding(.top, 8)

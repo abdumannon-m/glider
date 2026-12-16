@@ -277,4 +277,53 @@ final class V06Tests: XCTestCase {
             steps: [.insert("I'm testing Glider. Как дела?"), .newLine, .insert("أراك غداً"), .send],
             activeLanguage: nil))
     }
+
+    func testChatQuestionDetectionAndVoiceReplyRedesign() throws {
+        // 1. Direct ChatGPT-style questions (no screen capture needed)
+        let mathQ = try XCTUnwrap(ChatQuestionDetector.detect("Hey Glider, can you help me find the solution for 35×10?"))
+        XCTAssertFalse(mathQ.needsScreenContext)
+        XCTAssertTrue(mathQ.query.lowercased().contains("35×10"))
+
+        let screenQ = try XCTUnwrap(ChatQuestionDetector.detect("Hey Glider, summarize this page"))
+        XCTAssertTrue(screenQ.needsScreenContext)
+
+        // Mac control commands must NOT be hijacked as chat questions
+        XCTAssertNil(ChatQuestionDetector.detect("Hey Glider, open Safari"))
+        XCTAssertNil(ChatQuestionDetector.detect("Split screen with Chrome and Telegram"))
+        XCTAssertNil(ChatQuestionDetector.detect("Type hello into WhatsApp"))
+
+        // 2. Voice reply redesign: "make your output a little bit bigger and in different color"
+        let action = ReplyStyleCommand.parse(
+            "make your output a little bit bigger and in different color",
+            current: .default,
+            hasVisibleReply: true)
+        guard case .apply(let styled) = action else {
+            return XCTFail("Expected .apply for size + different color, got \(String(describing: action))")
+        }
+        XCTAssertGreaterThan(styled.fontSize, ReplyStyle.default.fontSize)
+        XCTAssertGreaterThan(styled.cardWidth, ReplyStyle.default.cardWidth)
+        XCTAssertNotEqual(styled.backgroundHex, ReplyStyle.default.backgroundHex)
+
+        // 3. Explicit color + text color + dismiss + reset + creative AI redesign
+        let lightAction = ReplyStyleCommand.parse("make the reply white background", current: .default, hasVisibleReply: true)
+        guard case .apply(let lightStyle) = lightAction else { return XCTFail("Expected light theme") }
+        XCTAssertTrue(lightStyle.isLightBackground)
+        XCTAssertEqual(lightStyle.textHex, "#14171F")
+
+        let yellowText = ReplyStyleCommand.parse("make the text yellow", current: .default, hasVisibleReply: true)
+        guard case .apply(let yStyle) = yellowText else { return XCTFail("Expected yellow text") }
+        XCTAssertEqual(yStyle.textHex, "#FDE047")
+
+        XCTAssertEqual(ReplyStyleCommand.parse("close reply", current: .default, hasVisibleReply: true), .dismiss)
+        XCTAssertEqual(ReplyStyleCommand.parse("reset reply style", current: styled, hasVisibleReply: true), .reset)
+
+        let aiAction = ReplyStyleCommand.parse("redesign your output to look like a retro cyberpunk hud", current: .default, hasVisibleReply: true)
+        if case .aiRedesign = aiAction {} else { XCTFail("Expected .aiRedesign") }
+
+        // JSON patch merge
+        let patched = try XCTUnwrap(ReplyStyle.default.applyingJSON("{\"font_size\":22,\"background_hex\":\"#0B2C24\",\"text_hex\":\"#F0FFF9\"}"))
+        XCTAssertEqual(patched.fontSize, 22)
+        XCTAssertEqual(patched.backgroundHex, "#0B2C24")
+        XCTAssertEqual(patched.textHex, "#F0FFF9")
+    }
 }

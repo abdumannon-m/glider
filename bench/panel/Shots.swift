@@ -1,6 +1,7 @@
 // Renders Glider's real panel in fixed states and saves one PNG per state.
 // Usage: Shots <outDir> [light|dark]
 import AppKit
+import GliderCore
 import SwiftUI
 
 @MainActor
@@ -114,11 +115,18 @@ final class Shots {
 
         reset()
         keepController?.uiState.hovered = false
-        agent.isOn = true; agent.phase = .acting; agent.dictating = true; agent.queuedCount = 2
+        agent.isOn = true; agent.phase = .listening; agent.dictating = true
+        agent.replyStyle = .default
         agent.replyIsAnswer = true
-        agent.reply = "Steve Jobs co-founded Apple in 1976 with Steve Wozniak and Ronald Wayne.\n\nThis answer stays pinned right below Glider while you keep speaking, with one-click Copy and Dismiss."
+        agent.reply = "**35 × 10 = 350**\n\nMultiplying any whole number by 10 simply adds a zero to the end."
         agent.replyID += 1
         await capture("7-answer")
+
+        agent.replyStyle = ReplyStyle(
+            fontSize: 20, cardWidth: 460, cardMaxHeight: 340,
+            backgroundHex: "#0D2044", textHex: "#F4F9FF", accentHex: "#38BDF8",
+            cornerRadius: 20, opacity: 0.94, fontDesign: "rounded", alignment: "leading", themeIndex: 1)
+        await capture("8-answer-styled")
         NSApp.terminate(nil)
     }
 }

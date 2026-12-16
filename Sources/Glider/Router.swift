@@ -359,6 +359,76 @@ enum Router {
         return (plan, reply.dollars)
     }
 
+    /// Direct ChatGPT-style Q&A (~250–500 ms, text-only, zero screenshot delay).
+    static func answerQuestion(
+        _ key: String, question: String, recentTurns: [String], pageText: String? = nil, appBundle: String? = nil
+    ) async throws -> (answer: String, dollars: Double?) {
+        let recentBlock = recentTurns.isEmpty ? "" : "\nRecent conversation & actions:\n" + recentTurns.joined(separator: "\n")
+        let pageBlock = (pageText?.isEmpty == false) ? "\nVisible text on active window (\(appBundle ?? "Mac")):\n\(pageText!)" : ""
+        let prompt = """
+            Question: \(question)\(recentBlock)\(pageBlock)
+            """
+        let instructions = """
+            You are Glider, a sharp, helpful Mac assistant acting like ChatGPT inside a sleek floating answer card.
+            - Give clear, direct, well-structured answers. For math or problem-solving (e.g. 35×10), state the final answer clearly up front and include concise helpful steps if useful.
+            - Use light markdown (**bold** for key answers/terms, clean bullet points or line breaks) so it is effortless to scan.
+            - Use `Recent conversation & actions` to answer follow-up questions or summarize actions Glider just performed if asked.
+            - Reply in the same language the user asked in (unless they asked for a translation).
+            - Keep answers crisp and readable — not bloated walls of text unless the user asked for detail.
+            """
+        let reply = try await ask(
+            key: key, model: VisionTier.budget.rawValue,
+            input: [["type": "input_text", "text": prompt]],
+            instructions: instructions,
+            tools: [],
+            maxTokens: 700,
+            parallelTools: false,
+            promptCacheKey: "glider-qa-v1")
+        let clean = reply.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { throw Failure("Empty answer.") }
+        return (clean, reply.dollars)
+    }
+
+    /// Creative AI redesign for Glider's reply card appearance (returns JSON ReplyStyle patch).
+    static func styleReply(
+        _ key: String, request: String, current: ReplyStyle
+    ) async throws -> (style: ReplyStyle, dollars: Double?) {
+        let prompt = """
+            Current style:
+            font_size=\(current.fontSize), card_width=\(current.cardWidth), card_max_height=\(current.cardMaxHeight), background_hex=\(current.backgroundHex), text_hex=\(current.textHex), accent_hex=\(current.accentHex), corner_radius=\(current.cornerRadius), opacity=\(current.opacity), font_design=\(current.fontDesign), alignment=\(current.alignment)
+            User request: \(request)
+            """
+        let instructions = """
+            You redesign Glider's floating reply card UI on macOS.
+            Return ONLY a raw JSON object with any fields that should change (ensure strong, legible text-to-background contrast!):
+            {
+              "font_size": 11..32,
+              "card_width": 280..620,
+              "card_max_height": 150..460,
+              "background_hex": "#RRGGBB",
+              "text_hex": "#RRGGBB",
+              "accent_hex": "#RRGGBB",
+              "corner_radius": 6..28,
+              "opacity": 0.68..1.0,
+              "font_design": "default" | "rounded" | "serif" | "monospaced",
+              "alignment": "leading" | "center"
+            }
+            No markdown, no commentary — JSON only.
+            """
+        let reply = try await ask(
+            key: key, model: VisionTier.budget.rawValue,
+            input: [["type": "input_text", "text": prompt]],
+            instructions: instructions,
+            tools: [],
+            maxTokens: 250,
+            parallelTools: false,
+            promptCacheKey: "glider-style-v1")
+        guard let next = current.applyingJSON(reply.text) else {
+            throw Failure("Could not update reply style.")
+        }
+        return (next, reply.dollars)
+    }
+
     /// Multilingual speech transcription (auto-detects Russian, English, Kazakh, French, Arabic, and mixed speech).
     static func transcribe(key: String, wavData: Data, promptHint: String? = nil) async throws -> String {
         let boundary = "GliderBoundary-\(UUID().uuidString)"
