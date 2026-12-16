@@ -398,42 +398,66 @@ public enum ChatQuestionDetector {
 
     private static let questionStarters: [String] = [
         "can you help me ", "could you help me ", "help me find ", "help me solve ", "help me calculate ",
-        "help me understand ", "help me with ", "solve ", "calculate ", "compute ", "what is ", "what's ",
-        "whats ", "what are ", "who is ", "who's ", "who was ", "when was ", "when is ", "where is ",
+        "help me understand ", "help me with ", "find the solution", "solution for ", "solution to ",
+        "solve ", "calculate ", "compute ", "what is ", "what's ", "whats ", "what are ",
+        "who is ", "who's ", "who was ", "when was ", "when is ", "where is ",
         "why is ", "why does ", "why do ", "how do i ", "how do you ", "how does ", "how many ",
         "how much ", "how long ", "how old ", "how far ", "how to ", "explain ", "tell me ",
-        "define ", "convert ", "is it true ", "can you explain ", "can you tell me ", "can you solve ",
-        "give me ", "suggest ", "compare ", "summarize ", "what does ", "what did ", "which ", "translate ",
+        "define ", "convert ", "is it true ", "is there ", "are there ", "do you know ",
+        "can you explain ", "can you tell me ", "can you solve ", "can you answer ", "can you write ",
+        "can you ", "could you ", "write me ", "give me ", "suggest ", "compare ", "summarize ",
+        "what does ", "what did ", "which ", "translate ",
         "сколько будет ", "сколько ", "помоги решить ", "объясни ", "что такое ", "кто такой ", "расскажи ",
     ]
+
+    /// Strips only wake-word / interjection prefixes without destroying question words like "can you" or "help me".
+    private static func stripWakeOnly(_ raw: String) -> (hadWake: Bool, rest: String) {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        var hadWake = false
+        let wakePrefixes = [
+            "hey glider, ", "hey glider ", "hi glider, ", "hi glider ", "ok glider, ", "ok glider ",
+            "okay glider, ", "okay glider ", "a glider, ", "a glider ", "egg glider, ", "egg glider ",
+            "glider, ", "glider ", "эй глайдер, ", "эй глайдер ", "глайдер, ", "глайдер ",
+        ]
+        let low = s.lowercased()
+        for w in wakePrefixes where low.hasPrefix(w) {
+            s = String(s.dropFirst(w.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            hadWake = true
+            break
+        }
+        for filler in ["please ", "so ", "well ", "uh ", "um ", "oh "] where s.lowercased().hasPrefix(filler) {
+            s = String(s.dropFirst(filler.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return (hadWake, s)
+    }
 
     public static func detect(_ raw: String) -> ChatQuestion? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed.count <= 600 else { return nil }
-        let hadGliderAddress: Bool = {
-            let l = trimmed.lowercased()
-            return l.hasPrefix("hey glider") || l.hasPrefix("glider,") || l.hasPrefix("glider ")
-                || l.hasPrefix("ok glider") || l.hasPrefix("okay glider")
-                || l.hasPrefix("эй глайдер") || l.hasPrefix("глайдер")
-        }()
+        let (hadGliderAddress, queryText) = stripWakeOnly(trimmed)
         let stripped = ScreenMap.stripConversational(trimmed)
-        let low = stripped.lowercased()
-        guard !low.isEmpty else { return nil }
+        let queryLow = queryText.lowercased()
+        let strippedLow = stripped.lowercased()
+        guard !queryLow.isEmpty else { return nil }
 
         // Never hijack Mac control intents
         if NaturalIntent(stripped) != nil || DirectIntent(stripped) != nil || Shortcut(stripped) != nil {
             return nil
         }
-        if macActionHints.contains(where: { low.hasPrefix($0) || low.contains($0) }) {
+        if macActionHints.contains(where: { queryLow.hasPrefix($0) || queryLow.contains($0) || strippedLow.hasPrefix($0) || strippedLow.contains($0) }) {
             return nil
         }
 
-        let needsScreen = screenContextHints.contains(where: { low.contains($0) })
-        let looksQuestion = stripped.hasSuffix("?")
-            || questionStarters.contains(where: { low.hasPrefix($0) })
-            || (hadGliderAddress && (low.contains("solution") || low.contains("answer") || low.contains("times") || low.contains("plus") || low.contains("minus") || low.contains("divided") || low.contains("×") || low.contains("*")))
+        let needsScreen = screenContextHints.contains(where: { queryLow.contains($0) })
+        let looksQuestion = queryText.hasSuffix("?")
+            || questionStarters.contains(where: { queryLow.hasPrefix($0) || strippedLow.hasPrefix($0) })
+            || (hadGliderAddress && (
+                queryLow.contains("solution") || queryLow.contains("answer") || queryLow.contains("times")
+                || queryLow.contains("plus") || queryLow.contains("minus") || queryLow.contains("divided")
+                || queryLow.contains("×") || queryLow.contains("*") || queryLow.contains("=")
+            ))
 
         guard looksQuestion else { return nil }
-        return ChatQuestion(query: stripped, needsScreenContext: needsScreen)
+        return ChatQuestion(query: queryText, needsScreenContext: needsScreen)
     }
 }

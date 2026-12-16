@@ -313,9 +313,15 @@ enum SpeechLanguage: String, CaseIterable {
                         }
                         self.hasWords = true
                     }
+                    let isTerminal = final || error != nil
                     if final && self.tapping { self.finish(trigger: "recognizer_final") }
-                    if final || error != nil { self.stop() }
-                    result(error == nil ? text : nil, final || error != nil)
+                    let emittedText: String? = {
+                        if let text, !text.isEmpty { return text }
+                        if isTerminal && !self.latestText.isEmpty { return self.latestText }
+                        return nil
+                    }()
+                    if isTerminal { self.stop() }
+                    result(emittedText, isTerminal)
                 }
             }
         }

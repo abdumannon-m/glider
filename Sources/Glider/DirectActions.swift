@@ -262,6 +262,7 @@ extension Agent {
             return try await applyWindowLayout(layout, focus: focus, token: token)
 
         case .greeting:
+            lastTurnWasAnswer = true
             return "I can hear you loud and clear — go ahead!"
         }
     }

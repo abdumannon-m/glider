@@ -279,10 +279,16 @@ final class V06Tests: XCTestCase {
     }
 
     func testChatQuestionDetectionAndVoiceReplyRedesign() throws {
-        // 1. Direct ChatGPT-style questions (no screen capture needed)
-        let mathQ = try XCTUnwrap(ChatQuestionDetector.detect("Hey Glider, can you help me find the solution for 35×10?"))
+        // 1. Direct ChatGPT-style questions (no screen capture needed, including spoken without '?')
+        let mathQ = try XCTUnwrap(ChatQuestionDetector.detect("Hey Glider, can you help me find the solution for 35×10"))
         XCTAssertFalse(mathQ.needsScreenContext)
         XCTAssertTrue(mathQ.query.lowercased().contains("35×10"))
+
+        let strippedMathQ = try XCTUnwrap(ChatQuestionDetector.detect("find the solution for 35 times 10"))
+        XCTAssertFalse(strippedMathQ.needsScreenContext)
+
+        let misheardWakeQ = try XCTUnwrap(ChatQuestionDetector.detect("Egg Glider can you help me find the solution for 35 times 10"))
+        XCTAssertFalse(misheardWakeQ.needsScreenContext)
 
         let screenQ = try XCTUnwrap(ChatQuestionDetector.detect("Hey Glider, summarize this page"))
         XCTAssertTrue(screenQ.needsScreenContext)

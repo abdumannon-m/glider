@@ -132,7 +132,7 @@ final class Agent: ObservableObject {
     private var recentTurns: [TurnRecord] = []
     private var commandQueue: [QueuedCommand] = []
     private var isExecutingCommand = false
-    private var lastTurnWasAnswer = false
+    var lastTurnWasAnswer = false
     private var clauseSplitter = StreamingClauseSplitter()
     private var dictationJob: Task<Void, Never>?
     private var dictationToken = UUID()
@@ -864,7 +864,7 @@ final class Agent: ObservableObject {
         let token = turn.epoch
         job = Task {
             do {
-                let result = try await route(t, token, prepared, expectedFocus)
+                let result = try await route(t, rawText: rawTrimmed, token, prepared, expectedFocus)
                 try check(token)
                 finish(result)
             } catch {
@@ -880,9 +880,10 @@ final class Agent: ObservableObject {
         }
     }
 
-    private func route(_ text: String, _ token: UInt64,_ prepared:Preparation?,_ expectedFocus:Focus?) async throws
+    private func route(_ text: String, rawText: String = "", _ token: UInt64, _ prepared: Preparation?, _ expectedFocus: Focus?) async throws
         -> String
     {
+        let rawOrText = rawText.isEmpty ? text : rawText
         let focus = Focus()
         if let fixturePID {
             guard let focus, focus.pid == fixturePID, mode == .local else { throw CancellationError() }
@@ -892,7 +893,7 @@ final class Agent: ObservableObject {
         }
         // Voice-controlled reply card dismissal & live redesign ("make your output a little bit bigger and in different color").
         if fixturePID == nil,
-            let styleAction = ReplyStyleCommand.parse(text, current: replyStyle, hasVisibleReply: replyIsAnswer && !reply.isEmpty)
+            let styleAction = ReplyStyleCommand.parse(rawOrText, current: replyStyle, hasVisibleReply: replyIsAnswer && !reply.isEmpty)
         {
             switch styleAction {
             case .dismiss:
@@ -1024,9 +1025,11 @@ final class Agent: ObservableObject {
             return try await shortcut(action, focus, token)
         }
         // Direct ChatGPT-style Q&A ("Hey Glider, can you help me find the solution for 35×10?", "Explain ...", "What did you just do?")
-        if fixturePID == nil, mode == .budget, let key = KeyStore.load(), !key.isEmpty,
-            let chatQ = ChatQuestionDetector.detect(text)
-        {
+        if fixturePID == nil, let chatQ = ChatQuestionDetector.detect(rawOrText) {
+            guard mode != .local, let key = KeyStore.load(), !key.isEmpty else {
+                lastTurnWasAnswer = true
+                return "Add an OpenAI API key in Settings so I can answer questions."
+            }
             let pageText: String? = (chatQ.needsScreenContext && permissions.control)
                 ? focus.map { AX.visiblePageText(pid: $0.pid, maxChars: 2800) }
                 : nil
