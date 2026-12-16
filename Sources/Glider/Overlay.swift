@@ -70,6 +70,9 @@ final class Overlay {
 final class OverlayView: NSView {
     private let pointer = CALayer()
     private let borderHost = CALayer()
+    private let bloomBorder = CALayer()
+    private let bloomMask = CAShapeLayer()
+    private let bloomBeam = CAGradientLayer()
     private let crispBorder = CALayer()
     private let crispMask = CAShapeLayer()
     private let crispBeam = CAGradientLayer()
@@ -104,15 +107,15 @@ final class OverlayView: NSView {
         borderHost.opacity = 0
 
         let beamColors: [CGColor] = [
-            NSColor(calibratedRed: 0.29, green: 0.59, blue: 0.96, alpha: 0.14).cgColor,
-            NSColor(calibratedRed: 0.34, green: 0.66, blue: 1.00, alpha: 0.28).cgColor,
-            NSColor(calibratedRed: 0.44, green: 0.75, blue: 1.00, alpha: 0.48).cgColor,
-            NSColor(calibratedRed: 0.58, green: 0.84, blue: 1.00, alpha: 0.72).cgColor,
-            NSColor(calibratedRed: 0.34, green: 0.66, blue: 1.00, alpha: 0.22).cgColor,
-            NSColor(calibratedRed: 0.29, green: 0.59, blue: 0.96, alpha: 0.14).cgColor,
-            NSColor(calibratedRed: 0.29, green: 0.59, blue: 0.96, alpha: 0.14).cgColor,
+            NSColor(calibratedRed: 0.26, green: 0.58, blue: 0.98, alpha: 0.22).cgColor,
+            NSColor(calibratedRed: 0.32, green: 0.66, blue: 1.00, alpha: 0.40).cgColor,
+            NSColor(calibratedRed: 0.44, green: 0.78, blue: 1.00, alpha: 0.68).cgColor,
+            NSColor(calibratedRed: 0.64, green: 0.88, blue: 1.00, alpha: 0.92).cgColor,
+            NSColor(calibratedRed: 0.34, green: 0.68, blue: 1.00, alpha: 0.34).cgColor,
+            NSColor(calibratedRed: 0.26, green: 0.58, blue: 0.98, alpha: 0.22).cgColor,
+            NSColor(calibratedRed: 0.26, green: 0.58, blue: 0.98, alpha: 0.22).cgColor,
         ]
-        let beamLocations: [NSNumber] = [0.0, 0.10, 0.17, 0.21, 0.25, 0.30, 1.0]
+        let beamLocations: [NSNumber] = [0.0, 0.11, 0.18, 0.22, 0.26, 0.32, 1.0]
 
         func configureBeam(_ beam: CAGradientLayer) {
             beam.type = .conic
@@ -122,21 +125,35 @@ final class OverlayView: NSView {
             beam.endPoint = CGPoint(x: 1.0, y: 0.5)
         }
 
-        // Tight soft feather hugging only the edge (no hazy wash into screen content).
+        // Layer 1: Wide, gentle ambient blue bloom that travels with the beam.
+        configureBeam(bloomBeam)
+        bloomMask.fillColor = nil
+        bloomMask.strokeColor = NSColor.white.cgColor
+        bloomMask.lineWidth = 18.0
+        bloomBorder.opacity = 0.22
+        bloomBorder.shadowColor = NSColor(calibratedRed: 0.30, green: 0.68, blue: 1.0, alpha: 1).cgColor
+        bloomBorder.shadowOpacity = 0.55
+        bloomBorder.shadowRadius = 14
+        bloomBorder.shadowOffset = .zero
+        bloomBorder.addSublayer(bloomBeam)
+        bloomBorder.mask = bloomMask
+        borderHost.addSublayer(bloomBorder)
+
+        // Layer 2: Mid-width luminous blue halo hugging the perimeter.
         configureBeam(softBeam)
         softMask.fillColor = nil
         softMask.strokeColor = NSColor.white.cgColor
-        softMask.lineWidth = 5.5
-        softBorder.opacity = 0.26
+        softMask.lineWidth = 8.5
+        softBorder.opacity = 0.42
         softBorder.addSublayer(softBeam)
         softBorder.mask = softMask
         borderHost.addSublayer(softBorder)
 
-        // Crisp, subtle 2.4pt perimeter hairline carrying the directional light sheen.
+        // Layer 3: Crisp 2.8pt perimeter core carrying the directional sheen.
         configureBeam(crispBeam)
         crispMask.fillColor = nil
         crispMask.strokeColor = NSColor.white.cgColor
-        crispMask.lineWidth = 2.4
+        crispMask.lineWidth = 2.8
         crispBorder.addSublayer(crispBeam)
         crispBorder.mask = crispMask
         borderHost.addSublayer(crispBorder)
@@ -148,24 +165,29 @@ final class OverlayView: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         borderHost.frame = bounds
+        bloomBorder.frame = bounds
         softBorder.frame = bounds
         crispBorder.frame = bounds
 
         let side = ceil(hypot(bounds.width, bounds.height)) + 8
         let beamBounds = CGRect(x: 0, y: 0, width: side, height: side)
         let center = CGPoint(x: bounds.midX, y: bounds.midY)
-        for beam in [softBeam, crispBeam] {
+        for beam in [bloomBeam, softBeam, crispBeam] {
             beam.bounds = beamBounds
             beam.position = center
         }
 
-        let insetCrisp = bounds.insetBy(dx: 1.2, dy: 1.2)
+        let insetCrisp = bounds.insetBy(dx: 1.4, dy: 1.4)
         crispMask.frame = bounds
         crispMask.path = CGPath(roundedRect: insetCrisp, cornerWidth: 10, cornerHeight: 10, transform: nil)
 
-        let insetSoft = bounds.insetBy(dx: 2.75, dy: 2.75)
+        let insetSoft = bounds.insetBy(dx: 4.0, dy: 4.0)
         softMask.frame = bounds
-        softMask.path = CGPath(roundedRect: insetSoft, cornerWidth: 11, cornerHeight: 11, transform: nil)
+        softMask.path = CGPath(roundedRect: insetSoft, cornerWidth: 12, cornerHeight: 12, transform: nil)
+
+        let insetBloom = bounds.insetBy(dx: 7.5, dy: 7.5)
+        bloomMask.frame = bounds
+        bloomMask.path = CGPath(roundedRect: insetBloom, cornerWidth: 15, cornerHeight: 15, transform: nil)
         CATransaction.commit()
     }
 
@@ -182,13 +204,13 @@ final class OverlayView: NSView {
             spin.duration = 7.5
             spin.repeatCount = .infinity
             spin.isRemovedOnCompletion = false
-            for beam in [softBeam, crispBeam] {
+            for beam in [bloomBeam, softBeam, crispBeam] {
                 if beam.animation(forKey: "borderBeamSpin") == nil {
                     beam.add(spin, forKey: "borderBeamSpin")
                 }
             }
         } else {
-            for beam in [softBeam, crispBeam] {
+            for beam in [bloomBeam, softBeam, crispBeam] {
                 beam.removeAnimation(forKey: "borderBeamSpin")
             }
         }
