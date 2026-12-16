@@ -166,6 +166,17 @@ enum AX {
         }
         return false
     }
+    /// Reads current text of the focused editable non-password element (if exposed by the app).
+    static func focusedEditableText(pid: pid_t, maxChars: Int = 1200) -> String? {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.15)
+        guard let el = element(app, "AXFocusedUIElement") ?? focusedElement() else { return nil }
+        let role = text(el, "AXRole") ?? ""
+        let subrole = text(el, "AXSubrole") ?? ""
+        if role == "AXSecureTextField" || subrole == "AXSecureTextField" { return nil }
+        guard let val = text(el, "AXValue"), !val.isEmpty else { return nil }
+        return String(val.suffix(maxChars))
+    }
     static func exitFullScreenIfNeeded(pid: pid_t) -> Bool {
         guard let win = primaryWindow(pid: pid) else { return false }
         if bool(win, "AXFullScreen") == true {

@@ -127,6 +127,10 @@ final class Agent: ObservableObject {
     private var wakeFollowUpUntil: TimeInterval = 0
     private var ttsPlayer: AVAudioPlayer?
     private var ttsTask: Task<Void, Never>?
+    private var dictationTargetLanguage: String?
+    private var dictationTargetPID: pid_t?
+    private var dictationLastTyped = ""
+    private var dictationUpdatedAt: TimeInterval = 0
     var recentAppPIDs: [pid_t] = []
     private var appObserver: NSObjectProtocol?
     let overlay = Overlay()
@@ -875,31 +879,48 @@ final class Agent: ObservableObject {
         if strictConfirmations {
             guard expectedFocus?.valid() != false else { throw CancellationError() }
         }
-        // Direct instant typing when an editable non-password text field is already focused ("type hello", "write good morning and send").
-        if fixturePID == nil, !strictConfirmations, permissions.control, let focus,
-            let directType = Self.parseDirectTypeCommand(text),
-            AX.isEditableFocusedElement(pid: focus.pid)
-        {
-            recorder.recordRoute("local_type", detail: "Type “\(SessionRedactor.sanitize(directType.text))”")
-            phase = .acting
-            times.mark(.dispatch)
-            try await hands.type(directType.text) { [weak self] in
-                guard let self, self.turn.accepts(token), !Task.isCancelled else { return false }
-                if let cur = AX.focusedElement(),
-                    AX.text(cur, "AXSubrole") == "AXSecureTextField" || AX.text(cur, "AXRole") == "AXSecureTextField"
-                {
-                    return false
+        // Smart live-translating dictation & inline actions when an editable non-password field is focused
+        // (e.g. "type I'm testing Glider, now continue in Russian how are you, now continue in Arabic see you tomorrow").
+        if fixturePID == nil, !strictConfirmations, permissions.control, let focus {
+            let now = ProcessInfo.processInfo.systemUptime
+            let recentlyTypedHere = dictationTargetPID == focus.pid && (now - dictationUpdatedAt) < 90
+            let activeLang = recentlyTypedHere ? dictationTargetLanguage : nil
+            let isEditable = AX.isEditableFocusedElement(pid: focus.pid) || recentlyTypedHere
+            if isEditable, let directive = DictationComposer.parseFocused(text, activeLanguage: activeLang) {
+                if let result = try await runFocusedDictation(directive, focus: focus, token: token) {
+                    return result
                 }
-                return NSWorkspace.shared.frontmostApplication?.processIdentifier == focus.pid
             }
-            if directType.submit {
-                try await Task.sleep(for: .milliseconds(35))
-                try check(token)
-                hands.press(KeyCombo(keyCode: 36))
+            // Instant 0-ms local typing when a plain text field is focused and there are no inline translation/edit directives.
+            if AX.isEditableFocusedElement(pid: focus.pid), let directType = Self.parseDirectTypeCommand(text) {
+                recorder.recordRoute("local_type", detail: "Type “\(SessionRedactor.sanitize(directType.text))”")
+                phase = .acting
+                times.mark(.dispatch)
+                let isChat = DictationComposer.isChatApp(bundleID: focus.bundle)
+                try await hands.type(directType.text, shiftReturnForNewline: isChat) { [weak self] in
+                    guard let self, self.turn.accepts(token), !Task.isCancelled else { return false }
+                    if let cur = AX.focusedElement(),
+                        AX.text(cur, "AXSubrole") == "AXSecureTextField" || AX.text(cur, "AXRole") == "AXSecureTextField"
+                    {
+                        return false
+                    }
+                    return NSWorkspace.shared.frontmostApplication?.processIdentifier == focus.pid
+                }
+                if directType.submit {
+                    try await Task.sleep(for: .milliseconds(35))
+                    try check(token)
+                    hands.press(KeyCombo(keyCode: 36))
+                    dictationTargetLanguage = nil
+                    dictationLastTyped = ""
+                } else {
+                    dictationTargetPID = focus.pid
+                    dictationUpdatedAt = ProcessInfo.processInfo.systemUptime
+                    dictationLastTyped = String((dictationLastTyped + directType.text).suffix(600))
+                }
+                times.mark(.verified)
+                completed += 1
+                return directType.submit ? "Typed and sent." : "Typed “\(directType.text)”."
             }
-            times.mark(.verified)
-            completed += 1
-            return directType.submit ? "Typed and sent." : "Typed “\(directType.text)”."
         }
         if fixturePID == nil, let intent = NaturalIntent(text) {
             // If an ambiguous name like "Messages" or "Settings" is visible on the active screen
@@ -1192,6 +1213,158 @@ final class Agent: ObservableObject {
         let done: Bool
     }
 
+    private func runFocusedDictation(
+        _ directive: DictationDirective, focus: Focus, token: UInt64
+    ) async throws -> String? {
+        let isChat = DictationComposer.isChatApp(bundleID: focus.bundle)
+        let typingValid: () -> Bool = { [weak self] in
+            guard let self, self.turn.accepts(token), !Task.isCancelled else { return false }
+            if let cur = AX.focusedElement(),
+                AX.text(cur, "AXSubrole") == "AXSecureTextField" || AX.text(cur, "AXRole") == "AXSecureTextField"
+            {
+                return false
+            }
+            return NSWorkspace.shared.frontmostApplication?.processIdentifier == focus.pid
+        }
+        switch directive {
+        case .setLanguage(let lang):
+            dictationTargetLanguage = lang
+            dictationTargetPID = focus.pid
+            dictationUpdatedAt = ProcessInfo.processInfo.systemUptime
+            recorder.recordRoute("dictation_lang", detail: lang ?? "English")
+            return lang != nil
+                ? "Continuing in \(lang!) — speak what you want to write."
+                : "Back to English."
+        case .send:
+            guard typingValid() else { return nil }
+            recorder.recordRoute("dictation_action", detail: "Send")
+            phase = .acting
+            times.mark(.dispatch)
+            hands.press(KeyCombo(keyCode: 36))
+            dictationTargetLanguage = nil
+            dictationLastTyped = ""
+            times.mark(.verified)
+            completed += 1
+            return "Sent."
+        case .newLine:
+            guard typingValid() else { return nil }
+            recorder.recordRoute("dictation_action", detail: "New line")
+            phase = .acting
+            times.mark(.dispatch)
+            hands.press(KeyCombo(keyCode: 36, shift: isChat))
+            dictationTargetPID = focus.pid
+            dictationUpdatedAt = ProcessInfo.processInfo.systemUptime
+            dictationLastTyped = String((dictationLastTyped + "\n").suffix(600))
+            times.mark(.verified)
+            completed += 1
+            return "New line."
+        case .deleteLastWord:
+            guard typingValid() else { return nil }
+            recorder.recordRoute("dictation_action", detail: "Delete last word")
+            phase = .acting
+            times.mark(.dispatch)
+            hands.press(KeyCombo(keyCode: 51, option: true))
+            dictationTargetPID = focus.pid
+            dictationUpdatedAt = ProcessInfo.processInfo.systemUptime
+            times.mark(.verified)
+            completed += 1
+            return "Deleted last word."
+        case .clearField:
+            guard typingValid() else { return nil }
+            recorder.recordRoute("dictation_action", detail: "Clear text")
+            phase = .acting
+            times.mark(.dispatch)
+            hands.press(KeyCombo(keyCode: 0, command: true))
+            try await Task.sleep(for: .milliseconds(25))
+            try check(token)
+            hands.press(KeyCombo(keyCode: 51))
+            dictationLastTyped = ""
+            dictationTargetPID = focus.pid
+            dictationUpdatedAt = ProcessInfo.processInfo.systemUptime
+            times.mark(.verified)
+            completed += 1
+            return "Cleared text."
+        case .compose(let instruction, let preferredLanguage):
+            guard mode != .local, let key = KeyStore.load(), !key.isEmpty else {
+                return "Add an OpenAI API key in Settings for live translation while typing."
+            }
+            phase = .thinking
+            let axText = AX.focusedEditableText(pid: focus.pid)
+            let existing = axText ?? (dictationTargetPID == focus.pid ? dictationLastTyped : nil)
+            recorder.recordRoute("live_dictation", detail: preferredLanguage ?? "inline")
+            let composed = try await Router.composeDictation(
+                key, instruction: instruction, existingText: existing,
+                activeLanguage: preferredLanguage ?? dictationTargetLanguage,
+                appBundle: focus.bundle, recentTurns: recentConversationLines())
+            try check(token)
+            times.mark(.reply)
+            bill(composed.dollars)
+
+            phase = .acting
+            times.mark(.dispatch)
+            var typedSnippets: [String] = []
+            var didSend = false
+            for step in composed.plan.steps {
+                try check(token)
+                switch step {
+                case .insert(let chunk):
+                    try await hands.type(chunk, shiftReturnForNewline: isChat, valid: typingValid)
+                    typedSnippets.append(chunk)
+                    dictationLastTyped = String((dictationLastTyped + chunk).suffix(600))
+                case .replaceAll(let full):
+                    guard typingValid() else { throw CancellationError() }
+                    hands.press(KeyCombo(keyCode: 0, command: true))
+                    try await Task.sleep(for: .milliseconds(30))
+                    try check(token)
+                    hands.press(KeyCombo(keyCode: 51))
+                    try await Task.sleep(for: .milliseconds(25))
+                    try await hands.type(full, shiftReturnForNewline: isChat, valid: typingValid)
+                    typedSnippets = [full]
+                    dictationLastTyped = String(full.suffix(600))
+                case .newLine:
+                    guard typingValid() else { throw CancellationError() }
+                    hands.press(KeyCombo(keyCode: 36, shift: isChat))
+                    try await Task.sleep(for: .milliseconds(15))
+                    dictationLastTyped = String((dictationLastTyped + "\n").suffix(600))
+                case .deleteLastWord:
+                    guard typingValid() else { throw CancellationError() }
+                    hands.press(KeyCombo(keyCode: 51, option: true))
+                    try await Task.sleep(for: .milliseconds(15))
+                case .clearAll:
+                    guard typingValid() else { throw CancellationError() }
+                    hands.press(KeyCombo(keyCode: 0, command: true))
+                    try await Task.sleep(for: .milliseconds(25))
+                    hands.press(KeyCombo(keyCode: 51))
+                    dictationLastTyped = ""
+                case .send:
+                    try await Task.sleep(for: .milliseconds(35))
+                    try check(token)
+                    guard typingValid() else { throw CancellationError() }
+                    hands.press(KeyCombo(keyCode: 36))
+                    didSend = true
+                }
+            }
+            if didSend {
+                dictationTargetLanguage = nil
+                dictationLastTyped = ""
+            } else {
+                dictationTargetLanguage = composed.plan.activeLanguage
+                dictationTargetPID = focus.pid
+                dictationUpdatedAt = ProcessInfo.processInfo.systemUptime
+            }
+            times.mark(.verified)
+            completed += 1
+            let preview = typedSnippets.joined().trimmingCharacters(in: .whitespacesAndNewlines)
+            if didSend {
+                return preview.isEmpty ? "Sent." : "Typed & sent: “\(String(preview.prefix(80)))”"
+            }
+            if let lang = composed.plan.activeLanguage, !preview.isEmpty {
+                return "Typed (\(lang)): “\(String(preview.prefix(90)))”"
+            }
+            return preview.isEmpty ? "Done." : "Typed “\(String(preview.prefix(90)))”"
+        }
+    }
+
     private static func parseDirectTypeCommand(_ raw: String) -> (text: String, submit: Bool)? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         let lower = trimmed.lowercased()
@@ -1199,9 +1372,10 @@ final class Agent: ObservableObject {
         guard let prefix = prefixes.first(where: { lower.hasPrefix($0) }) else { return nil }
         var body = String(trimmed.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !body.isEmpty, body.count <= 400 else { return nil }
-        // Don't hijack "type hello into the search box" or "type ... in chat" — let screenMap focus that target first.
+        // Don't hijack "type hello into the search box", "type ... in chat", or inline language-switch / editing commands.
         let bodyLow = body.lowercased()
         if bodyLow.contains(" into ") || bodyLow.contains(" in the ") { return nil }
+        if DictationComposer.hasInlineDirective(raw) { return nil }
         var submit = false
         for suffix in [" and send", " and press enter", " and hit enter", " and press return", " then send", " then enter"]
         where bodyLow.hasSuffix(suffix) {
@@ -1867,8 +2041,20 @@ final class Agent: ObservableObject {
             try await hands.click(at: point!, button: button, count: count, valid: valid)
         case .move: hands.move(to: point!)
         case .scroll(_, _, let dx, let dy): hands.scroll(at: point!, dx: dx, dy: dy)
-        case .typeText(let text): try await hands.type(text, valid: valid)
-        case .pressKeys(let combo, _): hands.press(combo)
+        case .typeText(let text):
+            let isChat = DictationComposer.isChatApp(bundleID: focus?.bundle)
+            try await hands.type(text, shiftReturnForNewline: isChat, valid: valid)
+            if let pid = focus?.pid {
+                dictationTargetPID = pid
+                dictationUpdatedAt = ProcessInfo.processInfo.systemUptime
+                dictationLastTyped = String((dictationLastTyped + text).suffix(600))
+            }
+        case .pressKeys(let combo, _):
+            hands.press(combo)
+            if combo.keyCode == 36 && !combo.shift {
+                dictationTargetLanguage = nil
+                dictationLastTyped = ""
+            }
         default: break
         }
         try check(token)

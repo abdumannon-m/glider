@@ -214,4 +214,67 @@ final class V06Tests: XCTestCase {
             NaturalIntent("раздели экран телеграм и клод"),
             .windowLayout(.split(left: "Telegram", right: "Claude")))
     }
+
+    func testLiveTranslationDictationAndInlineActions() {
+        // 1. Single-utterance inline language switching (the WhatsApp Skydive demo flow)
+        XCTAssertTrue(DictationComposer.hasInlineDirective(
+            "Type I am testing Glider right now, now continue in Russian how are you doing, now continue in Arabic see you tomorrow"))
+        XCTAssertEqual(
+            DictationComposer.parseFocused(
+                "Type I am testing Glider right now, now continue in Russian how are you, now continue in Arabic see you soon",
+                activeLanguage: nil),
+            .compose(
+                instruction: "Type I am testing Glider right now, now continue in Russian how are you, now continue in Arabic see you soon",
+                preferredLanguage: nil))
+
+        // 2. Multi-turn language switches inside a focused chat box
+        XCTAssertEqual(
+            DictationComposer.parseFocused("Now continue in Russian", activeLanguage: nil),
+            .setLanguage("Russian"))
+        XCTAssertEqual(
+            DictationComposer.parseFocused("Now continue in Russian, it works really fast", activeLanguage: nil),
+            .compose(instruction: "continue in Russian, it works really fast", preferredLanguage: "Russian"))
+        XCTAssertEqual(
+            DictationComposer.parseFocused("Now continue in Arabic, see you tomorrow", activeLanguage: "Russian"),
+            .compose(instruction: "continue in Arabic, see you tomorrow", preferredLanguage: "Arabic"))
+        XCTAssertEqual(
+            DictationComposer.parseFocused("Back to English", activeLanguage: "Arabic"),
+            .setLanguage(nil))
+
+        // 3. Continuing in active target language without repeating "in Russian" — while NOT stealing Mac commands
+        XCTAssertEqual(
+            DictationComposer.parseFocused("let's grab coffee at 5", activeLanguage: "Russian"),
+            .compose(instruction: "let's grab coffee at 5", preferredLanguage: "Russian"))
+        XCTAssertNil(DictationComposer.parseFocused("open Safari", activeLanguage: "Russian"))
+        XCTAssertNil(DictationComposer.parseFocused("pause it", activeLanguage: "Russian"))
+        XCTAssertNil(DictationComposer.parseFocused("what time is it?", activeLanguage: "Russian"))
+
+        // 4. Inline editing actions & draft rewrites
+        XCTAssertEqual(DictationComposer.parseFocused("send it", activeLanguage: "Arabic"), .send)
+        XCTAssertEqual(DictationComposer.parseFocused("new line", activeLanguage: nil), .newLine)
+        XCTAssertEqual(DictationComposer.parseFocused("delete last word", activeLanguage: nil), .deleteLastWord)
+        XCTAssertEqual(DictationComposer.parseFocused("clear all", activeLanguage: nil), .clearField)
+        XCTAssertEqual(
+            DictationComposer.parseFocused("make it more formal", activeLanguage: nil),
+            .compose(instruction: "make it more formal", preferredLanguage: nil))
+
+        // 5. Named recipient commands ("reply to Alex in WhatsApp...") must defer to ScreenMap first
+        XCTAssertNil(DictationComposer.parseFocused(
+            "Reply to Alex in WhatsApp: I'm testing Glider, now continue in Russian how are you",
+            activeLanguage: nil))
+
+        // 6. Chat app Shift+Return detection
+        XCTAssertTrue(DictationComposer.isChatApp(bundleID: "net.whatsapp.WhatsApp"))
+        XCTAssertTrue(DictationComposer.isChatApp(bundleID: "ru.keepcoder.Telegram"))
+        XCTAssertFalse(DictationComposer.isChatApp(bundleID: "com.apple.Notes"))
+
+        // 7. JSON plan parsing (including Cyrillic + Arabic Unicode + inline actions)
+        let rawJSON = """
+        {"steps":[{"type":"insert","text":"I'm testing Glider. Как дела?"},{"type":"new_line"},{"type":"insert","text":"أراك غداً"},{"type":"send"}],"active_language":null}
+        """
+        let plan = DictationPlan.parse(json: rawJSON)
+        XCTAssertEqual(plan, DictationPlan(
+            steps: [.insert("I'm testing Glider. Как дела?"), .newLine, .insert("أراك غداً"), .send],
+            activeLanguage: nil))
+    }
 }

@@ -62,17 +62,18 @@ final class InputExecutor {
                 wheel1: Int32(-dy), wheel2: Int32(-dx), wheel3: 0))
     }
 
-    @MainActor func type(_ text: String, valid: () -> Bool) async throws {
+    @MainActor func type(_ text: String, shiftReturnForNewline: Bool = false, valid: () -> Bool) async throws {
         // Send 1 character (or 1 surrogate pair) per keyDown/keyUp with clean flags so AppKit,
-        // WebKit (Safari), Telegram, and Electron/Chromium editors accept every character reliably.
+        // WebKit (Safari), WhatsApp, Telegram, and Electron/Chromium editors accept ASCII, Cyrillic,
+        // Arabic, and emoji reliably regardless of the active macOS keyboard layout.
         var units = Array(text.utf16)[...]
         while !units.isEmpty {
             guard valid() else { throw CancellationError() }
             let first = units[units.startIndex]
             if first == 0x000A || first == 0x000D {
                 units = units.dropFirst(1)
-                press(KeyCombo(keyCode: 36))
-                try await Task.sleep(for: .milliseconds(8))
+                press(KeyCombo(keyCode: 36, shift: shiftReturnForNewline))
+                try await Task.sleep(for: .milliseconds(10))
                 continue
             }
             if first == 0x0009 {
@@ -92,7 +93,7 @@ final class InputExecutor {
                 }
                 post(e)
             }
-            try await Task.sleep(for: .milliseconds(6))
+            try await Task.sleep(for: .milliseconds(first > 127 ? 8 : 6))
         }
     }
 

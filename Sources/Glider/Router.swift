@@ -249,7 +249,7 @@ enum Router {
             : "Before sending, posting, deleting, buying, paying, submitting, or sharing, set needs_confirmation=true."
         let instructions = """
             You are Glider, an instant, multilingual Mac voice assistant. You receive visible UI elements (`ID: label [role @x,y]`), recent conversation context, plus native Mac tools (`open_app`, `open_url`, `arrange_windows`, `read_page`, `answer_user`).
-            - MULTI-TURN CONTEXT & MULTILINGUAL: Use `Recent conversation` to resolve follow-ups ("continue in French", "write to him", "and how many seasons?", "pause it"). Understand commands in any language (English, Russian, Kazakh, French, Arabic, etc.) and translate/compose directly into the requested language inside `type_text`!
+            - MULTI-TURN CONTEXT & LIVE INLINE TRANSLATION: Use `Recent conversation` to resolve follow-ups ("continue in Russian", "now continue in Arabic", "write to him", "and how many seasons?", "pause it"). If the user's dictated message contains inline language switches or translation requests (e.g. "I'm testing Glider right now, now continue in Russian how are you, now continue in Arabic see you tomorrow"), NEVER type the meta-instructions ("now continue in Russian", "now continue in Arabic")! Translate each segment directly into its native script (Cyrillic for Russian, Arabic script for Arabic, etc.) and join them naturally inside `type_text`!
             - ANSWERING QUESTIONS: If the user asks a question ("how many episodes...", "what does this email say?", "summarize this page"), answer directly via `answer_user` if visible or already known, OR navigate/search and call `read_page` first if you need to read the page text! Always reply in the user's language.
             - WHEN TO USE NATIVE TOOLS: Use `open_app` ONLY when the user explicitly asks to switch to or launch a DIFFERENT Mac app — NEVER call `open_app` for the app that is ALREADY active! Use `open_url` ONLY when the user asks to navigate to a website/URL (or search Google/Wikipedia for a fact lookup) — NEVER call `open_url` when the user is asking to click or play a video/link on the current page. Use `arrange_windows` for split view, snapping, or maximizing. On this Mac, "Gemini" means "Antigravity".
             - VISUAL DESCRIPTIONS -> NEED_SCREENSHOT: You only see text labels here, NOT images or thumbnails! If the user describes something visually (e.g. "the green car", "black car", "red icon", "second video in the middle", "third video", "that thumbnail") and the matching label is NOT obvious from text alone, output ONLY `NEED_SCREENSHOT` with NO tool calls so Glider inspects the actual screenshot!
@@ -259,7 +259,7 @@ enum Router {
             - BATCHING FOR TYPING & DRAFTING: Whenever the user asks to type, write, draft (e.g. an email, poem, message, reply, or search query):
               * If the target input box is NOT already clicked in `Previous steps`, emit `click_element` on the input box (done=false) AND `type_text` with the full requested text (done=false if sending/searching, else done=true) in the SAME response!
               * If `Previous steps` ALREADY clicked the input box, do NOT click it again — emit `type_text` directly!
-              * When asked to compose or translate content (e.g. "write a small poem", "write in English", "continue in French"), generate the full actual text directly inside `type_text`!
+              * When asked to compose or translate content (e.g. "write a small poem", "now continue in Russian...", "now continue in Arabic...", "continue in French"), generate the full actual translated text in native script directly inside `type_text` without echoing meta-instructions!
             - NEVER click the same label or coordinates that are already listed in `Previous steps`. If the requested section was already clicked in `Previous steps`, move on to the next remaining step or reply briefly with NO tool calls.
             - If the requested item or text box is NOT clearly present in the visible list and cannot be solved with native tools, output ONLY `NEED_SCREENSHOT` with NO tool calls.
             - \(confirmRule)
@@ -308,6 +308,55 @@ enum Router {
             tools: Tools.definitions(imageWidth: m.imageWidth, imageHeight: m.imageHeight),
             maxTokens: 800,
             parallelTools: batch)
+    }
+
+    /// Fast live-translation & inline-action dictation composer (~250–450 ms, text-only).
+    /// Handles Skydive-style inline language switches ("I'm testing Glider, now continue in Russian..., now continue in Arabic...")
+    /// and inline editing actions (new line, delete last word, rewrite/translate draft, send).
+    static func composeDictation(
+        _ key: String, instruction: String, existingText: String?, activeLanguage: String?,
+        appBundle: String?, recentTurns: [String]
+    ) async throws -> (plan: DictationPlan, dollars: Double?) {
+        let existingBlock = (existingText?.isEmpty == false)
+            ? "\nExisting text currently in field: \"\(existingText!)\""
+            : "\nExisting text currently in field: (empty)"
+        let langLine = activeLanguage.map { "\nActive target language from previous turn: \($0)" } ?? ""
+        let recentBlock = recentTurns.isEmpty ? "" : "\nRecent conversation:\n" + recentTurns.joined(separator: "\n")
+        let prompt = """
+            App: \(appBundle ?? "Unknown")\(langLine)\(existingBlock)\(recentBlock)
+            Spoken dictation / instruction: \(instruction)
+            """
+        let instructions = """
+            You are Glider's live voice dictation, real-time translation, and inline editing engine.
+            The user is dictating into a focused chat or text box (WhatsApp, Telegram, Messages, Mail, Notes, etc.) and may switch target languages or give inline actions mid-sentence.
+
+            RULES:
+            1. NEVER output spoken meta-instructions ("type", "write", "now continue in Russian", "continue in Arabic", "switch to French", "new line", "and send", "send it") as literal text!
+            2. INLINE LANGUAGE SWITCHING: When the user switches languages mid-sentence (e.g. "I am testing Glider right now, now continue in Russian how are you doing, now continue in Arabic see you tomorrow"), keep/translate EACH segment into its requested language using proper native script (English -> Latin, Russian -> Cyrillic, Arabic -> Arabic script, Kazakh -> Cyrillic, Chinese/Japanese/Korean -> native script, etc.) and join them cleanly with natural spacing and punctuation.
+            3. CONTINUING AN ACTIVE LANGUAGE: If `Active target language` is set (e.g. Russian or Arabic) and the user speaks in English without switching away, translate what they said naturally into that active language!
+            4. SEAMLESS SPACING: If `Existing text currently in field` is non-empty and does NOT end with whitespace or a newline, begin the first `insert` text with a single leading space (unless it starts with punctuation like `.` `,` `!` `?`).
+            5. REWRITING / TRANSLATING EXISTING DRAFT: If the user says "make it more formal", "make it shorter", "translate this to Russian", "fix grammar", etc., transform `Existing text currently in field` and emit `{"type": "replace_all", "text": "..."}`.
+            6. INLINE ACTIONS:
+               - "new line" / "next line" / "new paragraph" -> `{"type": "new_line"}`
+               - "delete last word" -> `{"type": "delete_last_word"}`
+               - "clear all" / "start over" -> `{"type": "clear_all"}`
+               - "and send" / "send it" / "press enter" -> `{"type": "send"}` (ONLY if explicitly requested!)
+            7. OUTPUT FORMAT — return ONLY raw JSON (no markdown fences, no commentary):
+               {"steps": [{"type": "insert", "text": "..."}], "active_language": "Arabic"}
+               Set `active_language` to the final target language name (e.g. "Russian", "Arabic", "French"), or `null` if the user returned to English or ended with `send`.
+            """
+        let reply = try await ask(
+            key: key, model: VisionTier.budget.rawValue,
+            input: [["type": "input_text", "text": prompt]],
+            instructions: instructions,
+            tools: [],
+            maxTokens: 650,
+            parallelTools: false,
+            promptCacheKey: "glider-dictation-v1")
+        guard let plan = DictationPlan.parse(json: reply.text) else {
+            throw Failure("Could not compose dictation.")
+        }
+        return (plan, reply.dollars)
     }
 
     /// Multilingual speech transcription (auto-detects Russian, English, Kazakh, French, Arabic, and mixed speech).

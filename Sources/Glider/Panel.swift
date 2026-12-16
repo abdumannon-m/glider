@@ -893,19 +893,6 @@ struct SettingsView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Voice language").font(.system(size: 12.5, weight: .semibold))
-                    Picker("Voice language", selection: $speechLanguage) {
-                        ForEach(SpeechLanguage.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    Text(languageDescription(speechLanguage))
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                VStack(alignment: .leading, spacing: 6) {
                     Toggle("Speak answers out loud (natural voice)", isOn: $speakResults)
                     Toggle("Require “Hey Glider” wake word", isOn: $wakeWordRequired)
                 }
@@ -935,6 +922,19 @@ struct SettingsView: View {
                             }
                             .pickerStyle(.segmented)
                             .labelsHidden()
+                        }
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Voice recognition language").font(.system(size: 12, weight: .medium))
+                            Picker("Voice language", selection: $speechLanguage) {
+                                ForEach(SpeechLanguage.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                            }
+                            .pickerStyle(.segmented)
+                            .labelsHidden()
+                            Text(languageDescription(speechLanguage))
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
 
                         if mode == .live {

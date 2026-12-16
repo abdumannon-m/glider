@@ -39,6 +39,7 @@ enum AX {
     static func windowTitle(pid: pid_t) -> String? { nil }
     static func visiblePageText(pid: pid_t, maxChars: Int = 2400) -> String { "" }
     static func isEditableFocusedElement(pid: pid_t) -> Bool { false }
+    static func focusedEditableText(pid: pid_t, maxChars: Int = 1200) -> String? { nil }
     static func exitFullScreenIfNeeded(pid: pid_t) -> Bool { false }
     @discardableResult static func minimizeWindow(pid: pid_t) -> Bool { true }
     @discardableResult static func setWindowFrame(pid: pid_t, frame: CGRect) -> Bool { true }
