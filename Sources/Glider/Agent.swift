@@ -1,0 +1,1912 @@
+import AppKit
+import AVFoundation
+import GliderCore
+import SwiftUI
+
+/// Everything the panel shows, and the loop that ties the model, the screen and the hands together.
+@MainActor
+final class Agent: ObservableObject {
+    enum ActionSpeed: String, CaseIterable {
+        case fast = "Fast"
+        case balanced = "Balanced"
+        case careful = "Careful"
+        var pointerDuration: Double {
+            switch self {
+            case .fast: return 0.065
+            case .balanced: return 0.14
+            case .careful: return 0.22
+            }
+        }
+        var quietThreshold: Double {
+            switch self {
+            case .fast: return 0.46
+            case .balanced: return 0.75
+            case .careful: return 0.90
+            }
+        }
+    }
+
+    enum Phase: Equatable {
+        case idle, connecting, listening, thinking, acting, paused, needsYou
+        case failed(String)
+    }
+
+    struct Pending: Identifiable {
+        let id = UUID()
+        let reason: String
+        let resolve: (Bool) -> Void
+    }
+
+    @Published var phase: Phase = .idle
+    @Published var said = ""  // what Glider is saying right now
+    @Published var activity: [String] = []  // last few actions
+    @Published var micOn = UserDefaults.standard.object(forKey: "micOn") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(micOn, forKey: "micOn") }
+    }
+    @Published var pending: Pending?
+    @Published var permissions = Permissions.current()
+    @Published var demoRunning = false
+
+    var model = UserDefaults.standard.string(forKey: "model") ?? Realtime.defaultModel
+    var voice = UserDefaults.standard.string(forKey: "voice") ?? "marin"
+
+    @Published var mode = Engine(rawValue: UserDefaults.standard.string(forKey: "engine") ?? "") ?? .budget {
+        didSet { UserDefaults.standard.set(mode.rawValue, forKey: "engine") }
+    }
+    @Published var actionSpeed = ActionSpeed(rawValue: UserDefaults.standard.string(forKey: "actionSpeed") ?? "") ?? .fast {
+        didSet { UserDefaults.standard.set(actionSpeed.rawValue, forKey: "actionSpeed") }
+    }
+    @Published var isOn = false
+    @Published var dictating = false
+    @Published var lastCost = ""
+    @Published var recording = false
+    @Published var recordingPath = ""
+    @Published var micLevel: Float = 0
+    @Published var inputMutedDevice: String?
+    private struct ScreenSnapshot {
+        let capturedAt: TimeInterval
+        let origin: Focus?
+        let frame: Frame
+        let fingerprint: [UInt8]
+        let elements: [ScreenElement]
+        func isFresh(for current: Focus?) -> Bool {
+            guard let origin, let current, origin.window != nil,
+                ProcessInfo.processInfo.systemUptime - capturedAt < 1.25,
+                origin.pid == current.pid, origin.display == current.display, origin.bounds == current.bounds
+            else { return false }
+            return origin.valid()
+        }
+        /// Pixel-verified reuse: allows reusing OCR/AX elements up to 6s later when a live frame check confirms
+        /// the screen pixels have not changed.
+        func matchesPixels(of freshFrame: Frame, for current: Focus?) -> Bool {
+            guard !elements.isEmpty, let origin, let current,
+                ProcessInfo.processInfo.systemUptime - capturedAt < 6.0,
+                origin.pid == current.pid, origin.display == current.display, origin.bounds == current.bounds,
+                frame.mapping == freshFrame.mapping
+            else { return false }
+            let freshFP = freshFrame.fingerprint(around: nil)
+            return !FrameGate.differs(fingerprint, freshFP, pixelThreshold: 8, fraction: 0.004)
+        }
+    }
+    let recorder = SessionRecorder()
+    private var resumeDictation: Task<Void, Never>?
+    private var warmScreenTask: Task<Void, Never>?
+    private var screenSnapshot: ScreenSnapshot?
+    private var ignoreTakeoverUntil: TimeInterval = 0
+    private var currentCommandText = ""
+    private var currentCommandSteps: [String] = []
+    private var lastCommandContext: (command: String, at: TimeInterval, steps: [String])?
+    let overlay = Overlay()
+    private let capturer = ScreenCapturer()
+    private let hands = InputExecutor()
+    private let voiceIO = VoiceIO()
+    private let speech = Dictation()
+    private var connection: RealtimeConnection?
+    private var turn = TurnGuard()
+    private var job: Task<Void, Never>?
+    private var idleStop: Task<Void, Never>?
+    var times = StepTimes()
+    var listing: WindowListing?
+    @Published var listedControls: [String] = []
+    private var priming: Task<Void, Never>?
+    private var started = ProcessInfo.processInfo.systemUptime
+    func clearListing() {
+        listing = nil
+        listedControls = []
+    }
+    private var dollars: Double? = 0
+    private var liveFrame: Frame?
+    private var liveFocus: Focus?
+    private var ready = false
+    private var waiting = false
+    private var liveSteps = 0
+    private var liveTyped: String?
+    private var liveMic = false
+    private var liveCall: (String, String, String)?
+    private var duplicateCall = false
+    private var spokenTurn = false
+    private var visionReady = false
+    private let fixturePID: pid_t?
+
+    init(fixturePID: pid_t? = nil) {
+        self.fixturePID = fixturePID
+        workflows = Workflows(fixturePID == nil ? .standard : nil)
+        useAppleModel = fixturePID == nil && UserDefaults.standard.bool(forKey: "useAppleModel")
+        rememberWorkflows = fixturePID == nil && UserDefaults.standard.bool(forKey: "rememberWorkflows")
+        if fixturePID != nil { _mode = Published(initialValue: .local) }
+        if fixturePID == nil && !UserDefaults.standard.bool(forKey: "v06PrimeVisionMigrated") {
+            UserDefaults.standard.set(true, forKey: "primeVision")
+            UserDefaults.standard.set(true, forKey: "v06PrimeVisionMigrated")
+            primeVision = true
+        }
+        Task { [weak self] in
+            await Task.detached(priority: .utility) { LocalVision.warm() }.value
+            self?.visionReady = true
+        }
+    }
+    private var sessionModel = ""
+    let windowIndex = WindowIndex()
+    var preparationCapture: ScreenCapturer {capturer}
+    var warmingDisplay = false
+    var prediction: Task<Void,Never>?
+    var preview: Preparation?
+    var fileResults: FileResults?
+    private let narrator = AVSpeechSynthesizer()
+    private var speechEnded:TimeInterval?
+    var autoFinish = UserDefaults.standard.object(forKey: "autoFinish") as? Bool ?? true
+    var speakResults = UserDefaults.standard.bool(forKey:"speakResults")
+    var primeVision = UserDefaults.standard.object(forKey: "primeVision") as? Bool ?? true
+    var preferDetail = UserDefaults.standard.bool(forKey:"preferDetail")
+    var confirmEveryAction = UserDefaults.standard.bool(forKey: "confirmEveryAction")
+    var continuousVoice = UserDefaults.standard.object(forKey: "continuousVoice") as? Bool ?? true
+    var strictConfirmations: Bool { fixturePID != nil || actionSpeed == .careful || confirmEveryAction }
+    var fullAccessMode: Bool { !strictConfirmations && actionSpeed == .fast }
+    private(set) var usedPreparation = false
+    let workflows: Workflows
+    var useAppleModel: Bool
+    var rememberWorkflows: Bool
+    var completed = 0
+
+    func startRecording(directory: URL? = nil) {
+        guard fixturePID == nil else { return }
+        do {
+            let dir = try recorder.startSession(
+                baseDirectory: directory,
+                settings: [
+                    "mode": mode.rawValue,
+                    "action_speed": actionSpeed.rawValue,
+                    "continuous_voice": continuousVoice,
+                    "auto_finish": autoFinish,
+                    "prime_vision": primeVision,
+                    "prefer_detail": preferDetail,
+                    "use_apple_model": useAppleModel,
+                    "remember_workflows": rememberWorkflows,
+                    "speak_results": speakResults,
+                    "live_model": model,
+                    "live_voice": voice,
+                    "perm_ax": permissions.control,
+                    "perm_screen": permissions.screen,
+                    "perm_mic": permissions.mic,
+                ])
+            recording = true
+            recordingPath = dir.path
+            log("Logging → \(dir.lastPathComponent)")
+        } catch {
+            log("Couldn’t start log: \(error.localizedDescription)")
+        }
+    }
+    func stopRecording() {
+        guard recording else { return }
+        let saved = recorder.sessionURL?.lastPathComponent ?? ""
+        recorder.stopSession()
+        recording = false
+        log("Saved log · \(saved)")
+    }
+
+
+    func start(listen: Bool = true) {
+        guard !isOn, !demoRunning else { return }
+        refreshPermissions()
+        refreshInputMute()
+        if fixturePID == nil && listen { micOn = true }
+        isOn = true
+        activity = []
+        said = ""
+        lastCost = ""
+        micLevel = 0
+        overlay.rebuild()
+        overlay.setActive(true)
+        phase = .listening
+        recorder.recordDiagnostic(
+            "start",
+            details: [
+                "mode": mode.rawValue,
+                "mic_on": micOn,
+                "perm_ax": permissions.control,
+                "perm_screen": permissions.screen,
+                "perm_mic": permissions.mic,
+            ])
+        if mode == .live {
+            connect()
+        } else if fixturePID == nil && listen {
+            said = "Listening… just speak."
+            dictate()
+        } else {
+            said = "Ready."
+        }
+    }
+    private func cancelWork(keepPreparedDisplay:Bool = false) {
+        prediction?.cancel()
+        prediction = nil
+        preview = nil
+        warmScreenTask?.cancel()
+        warmScreenTask = nil
+        if warmingDisplay && !keepPreparedDisplay {preparationCapture.stop()}
+        warmingDisplay = false
+        speechEnded = nil
+        if narrator.isSpeaking {narrator.stopSpeaking(at:.immediate)}
+        priming?.cancel()
+        priming = nil
+        turn.invalidate()
+        job?.cancel()
+        job = nil
+        idleStop?.cancel()
+        resumeDictation?.cancel()
+        resumeDictation = nil
+        dictating = false
+        micLevel = 0
+        speech.stop()
+        pending?.resolve(false)
+        pending = nil
+        liveFrame = nil
+        liveFocus = nil
+        liveCall = nil
+        duplicateCall = false
+        liveTyped = nil
+        waiting = false
+        spokenTurn = false
+        liveSteps = 0
+    }
+    func stop(reason: String? = nil) {
+        recorder.recordDiagnostic("stop", details: ["reason": reason ?? "", "phase": "\(phase)"])
+        if phase == .thinking || phase == .acting || phase == .needsYou {
+            recorder.finishTurn(
+                outcome: reason ?? "Stopped.", completedSteps: completed, times: times, dollars: dollars,
+                costLabel: lastCost.isEmpty ? "$0 API" : lastCost, cancelled: true)
+        } else if dictating {
+            recorder.abortDictation(reason: reason ?? "Stopped.")
+        }
+        cancelWork()
+        screenSnapshot = nil
+        clearListing()
+        windowIndex.reset()
+        fileResults = nil
+        capturer.stop()
+        connection?.close()
+        connection = nil
+        ready = false
+        micLevel = 0
+        voiceIO.stop()
+        overlay.setActive(false)
+        overlay.clear()
+        isOn = false
+        phase = .idle
+        demoRunning = false
+        said = reason ?? ""
+    }
+    func toggle() { isOn || demoRunning ? stop(reason: "Stopped.") : start() }
+    func personTookOver(moveOnly: Bool = false) {
+        guard isOn else { return }
+        // Ignore mouse movement right after clicking Allow or while interacting with Glider's own visible pill.
+        // Skip click-through windows (Overlay and Panel's transparent canvas have ignoresMouseEvents == true).
+        if ProcessInfo.processInfo.systemUptime < ignoreTakeoverUntil { return }
+        if NSApp.windows.contains(where: {
+            $0.isVisible && !$0.ignoresMouseEvents && $0.frame.contains(NSEvent.mouseLocation)
+        }) { return }
+        // Never cancel while Glider is only thinking just because the user brushed the trackpad.
+        if moveOnly && phase == .thinking { return }
+        guard phase == .acting || phase == .thinking else { return }
+        if !currentCommandText.isEmpty {
+            lastCommandContext = (currentCommandText, ProcessInfo.processInfo.systemUptime, currentCommandSteps)
+        }
+        if mode == .live {
+            stop(reason: "You have control. Start again to resume.")
+            return
+        }
+        let costText = dollars.map { $0 == 0 ? "$0 API" : String(format: "~$%.6f API", $0) } ?? "API cost unknown"
+        recorder.finishTurn(
+            outcome: "You have control. Speak whenever you're ready.", completedSteps: completed,
+            times: times, dollars: dollars, costLabel: costText, cancelled: true)
+        cancelWork()
+        clearListing()
+        windowIndex.reset()
+        fileResults = nil
+        capturer.stop()
+        phase = .paused
+        said = "Paused — you have control. Speak whenever you're ready."
+        if micOn && continuousVoice && permissions.mic && fixturePID == nil {
+            resumeDictation?.cancel()
+            resumeDictation = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(1200))
+                guard !Task.isCancelled, let self, self.isOn, self.mode != .live, self.micOn,
+                    self.phase == .paused, !self.dictating, self.pending == nil
+                else { return }
+                self.dictate(preserveStatus: true)
+            }
+        }
+    }
+    func check(_ token: UInt64) throws {
+        guard isOn, turn.accepts(token), !Task.isCancelled else { throw CancellationError() }
+    }
+    private func begin() {
+        phase = .thinking
+        started = ProcessInfo.processInfo.systemUptime
+        times = StepTimes(now: started)
+        completed = 0
+        usedPreparation = false
+        dollars = 0
+        lastCost = ""
+        said = ""
+    }
+    func bill(_ amount: Double?) {
+        if let amount, let d = dollars { dollars = d + amount } else { dollars = nil }
+    }
+    private func finish(_ message: String, error: String? = nil, cancelled: Bool = false) {
+        screenSnapshot = nil
+        said = message
+        phase = .listening
+        liveFrame = nil
+        liveFocus = nil
+        lastCost = dollars.map { $0 == 0 ? "$0 API" : String(format: "~$%.6f API", $0) } ?? "API cost unknown"
+        if !currentCommandText.isEmpty && (cancelled || error != nil || !currentCommandSteps.isEmpty) {
+            lastCommandContext = (currentCommandText, ProcessInfo.processInfo.systemUptime, currentCommandSteps)
+        }
+        recorder.finishTurn(
+            outcome: message, completedSteps: completed, times: times, dollars: dollars,
+            costLabel: lastCost, error: error, cancelled: cancelled)
+        if usedPreparation { log("Prepared locally before submit") }
+        if let speechEnded {
+            if let dispatch = times.offsets[.dispatch] {
+                log(String(format:"Speech end to dispatch ~%.0f ms", max(0,started-speechEnded)*1000+dispatch))
+            }
+            if speakResults && completed > 0 && fixturePID == nil && message.hasPrefix("Verified") {
+                narrator.speak(AVSpeechUtterance(string:"Done."))
+            }
+        }
+        if !times.summary.isEmpty { log(times.summary) }
+        log(
+            String(format: "Total %.0f ms · ", (ProcessInfo.processInfo.systemUptime - started) * 1000)
+                + lastCost)
+        let epoch = turn.epoch
+        idleStop?.cancel()
+        idleStop = Task {
+            try? await Task.sleep(for: .seconds(2))
+            if !Task.isCancelled, self.turn.accepts(epoch), self.phase == .listening { self.capturer.stop() }
+        }
+        resumeDictation?.cancel()
+        if speechEnded != nil && isOn && mode != .live && micOn && continuousVoice && permissions.mic && fixturePID == nil && !cancelled && error == nil {
+            resumeDictation = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(700))
+                guard !Task.isCancelled, let self, self.isOn, self.mode != .live, self.micOn,
+                    self.phase == .listening, !self.dictating, self.pending == nil
+                else { return }
+                self.dictate(preserveStatus: true)
+            }
+        }
+    }
+    func dictate(preserveStatus: Bool = false) {
+        if dictating {
+            speech.finish()
+            said = "Finishing…"
+            return
+        }
+        guard mode != .live, !demoRunning else { return }
+        if !isOn { start(listen: false) }
+        if fixturePID == nil && !micOn { micOn = true }
+        cancelWork()
+        dictating = true
+        phase = .listening
+        if !preserveStatus {
+            said = autoFinish ? "Listening… just speak." : "Listening… click Finish when done."
+        }
+        let token = turn.epoch
+        let initialFocus = Focus()
+        if let initialFocus, permissions.control {
+            windowIndex.prepare(initialFocus)
+        }
+        if fixturePID == nil {
+            if mode == .budget && KeyStore.load() != nil {
+                Router.warmConnection()
+            }
+            if primeVision && permissions.screen {
+                warmScreenSnapshot(focus: initialFocus)
+            }
+        }
+        speech.onAudioLevel = { [weak self] level in
+            Task { @MainActor [weak self] in self?.micLevel = level }
+        }
+        speech.onZeroAudio = { [weak self] in
+            guard let self, self.dictating else { return }
+            self.refreshInputMute()
+            self.recorder.recordDiagnostic(
+                "dictation_zero_audio",
+                details: ["muted_device": self.inputMutedDevice ?? ""])
+            if let device = self.inputMutedDevice {
+                self.said = "\(device) is muted on your Mac. Click Unmute above."
+            } else {
+                self.said = "No sound reaching the mic. Check your input device in System Settings → Sound."
+            }
+        }
+        if recorder.isRecording {
+            recorder.beginDictationTurn(
+                mode: mode.rawValue, autoFinish: autoFinish, focusBundle: initialFocus?.bundle ?? "desktop")
+            let rec = recorder
+            speech.onAudioStart = { [weak rec] rate in rec?.attachDictationAudio(sampleRate: rate) }
+            speech.onAudioBuffer = { [weak rec] buf in rec?.appendDictationBuffer(buf) }
+            speech.onSpeechEnd = { [weak rec] trigger, endTime, voiced, quiet in
+                rec?.recordSpeechEnd(trigger: trigger, endUptime: endTime, voicedSec: voiced, quietSec: quiet)
+            }
+        }
+        job = Task {
+            do {
+                try await speech.start(autoFinish: autoFinish, quietThreshold: actionSpeed.quietThreshold) {
+                    [weak owner = self] text, final in
+                    guard let self = owner, self.turn.accepts(token) else { return }
+                    if let text, !text.isEmpty { self.said = text }
+                    if !final, let text {
+                        self.recorder.recordPartialTranscript(text)
+                        self.prepare(text)
+                    }
+                    if final {
+                        self.dictating = false
+                        let clean = (text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                        let lowerClean = clean.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".?! "))
+                        if ["stop", "stop glider", "never mind", "nevermind", "cancel", "that's all"].contains(lowerClean) {
+                            self.recorder.abortDictation(reason: "Stopped by voice.")
+                            self.stop(reason: "Stopped.")
+                            return
+                        }
+                        guard !clean.isEmpty else {
+                            self.recorder.abortDictation(reason: "No speech recognized.")
+                            self.cancelWork()
+                            if self.isOn && self.micOn && self.continuousVoice && self.permissions.mic {
+                                self.resumeDictation = Task { [weak self] in
+                                    try? await Task.sleep(for: .milliseconds(300))
+                                    guard !Task.isCancelled, let self, self.isOn, self.micOn,
+                                        self.phase == .listening, !self.dictating
+                                    else { return }
+                                    self.dictate(preserveStatus: true)
+                                }
+                            } else {
+                                self.said = "Didn’t catch that. Try again."
+                            }
+                            return
+                        }
+                        let validFocus = initialFocus
+                        self.submit(clean, spokenAt: self.speech.endTime, expectedFocus: validFocus, fromDictation: true)
+                    }
+                }
+            } catch {
+                if turn.accepts(token) {
+                    recorder.abortDictation(reason: error.localizedDescription)
+                    speech.stop()
+                    dictating = false
+                    said = error.localizedDescription
+                }
+            }
+        }
+    }
+    private func warmScreenSnapshot(focus: Focus?) {
+        warmScreenTask?.cancel()
+        warmScreenTask = Task { @MainActor [weak self] in
+            guard let self, self.permissions.screen, self.fixturePID == nil else { return }
+            @MainActor func captureOnce() async {
+                guard !Task.isCancelled, self.isOn, self.dictating else { return }
+                let curFocus = Focus() ?? focus
+                let capturedAt = ProcessInfo.processInfo.systemUptime
+                guard let frame = try? await self.capturer.capture() else { return }
+                guard !Task.isCancelled, self.dictating else { return }
+                let axItems: [Candidate]
+                if let curFocus, self.permissions.control, let idx = try? await self.windowIndex.read(curFocus) {
+                    axItems = idx.items
+                } else {
+                    axItems = []
+                }
+                guard !Task.isCancelled, self.dictating else { return }
+                let ocrItems = (try? await Task.detached(priority: .utility) {
+                    try LocalVision.readFast(frame)
+                }.value) ?? []
+                guard !Task.isCancelled else { return }
+                let elements = ScreenMap.build(ax: axItems, ocr: ocrItems)
+                self.screenSnapshot = ScreenSnapshot(
+                    capturedAt: capturedAt,
+                    origin: curFocus,
+                    frame: frame,
+                    fingerprint: frame.fingerprint(around: nil),
+                    elements: elements)
+            }
+            await captureOnce()
+            // Keep screen text warm during longer spoken commands (4-8s).
+            for pauseMs in [1500, 1700, 2000] {
+                try? await Task.sleep(for: .milliseconds(pauseMs))
+                guard !Task.isCancelled, self.isOn, self.dictating else { return }
+                await captureOnce()
+            }
+        }
+    }
+    func send(text: String) { submit(text) }
+    private func submit(_ text: String, spokenAt:TimeInterval? = nil,expectedFocus:Focus? = nil,fromDictation:Bool = false) {
+        let rawTrimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        var t = fixturePID == nil ? ScreenMap.stripConversational(rawTrimmed) : rawTrimmed
+        guard !t.isEmpty, !demoRunning else { return }
+        if fixturePID == nil {
+            let bare = t.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".?! "))
+            if ["continue", "keep going", "go on", "resume", "finish it", "finish that"].contains(bare),
+                let prev = lastCommandContext, ProcessInfo.processInfo.systemUptime - prev.at < 45
+            {
+                let doneSummary = prev.steps.isEmpty ? "none" : prev.steps.joined(separator: "; ")
+                t = "\(prev.command) (Already completed: \(doneSummary). Finish the remaining steps now!)"
+            } else {
+                currentCommandText = t
+                currentCommandSteps = []
+            }
+        }
+        if mode == .live, isOn, phase != .listening && phase != .connecting { stop() }
+        if !isOn { start(listen: false) }
+        guard isOn else { return }
+        if mode == .live, Planner.field(t) != nil || Planner.chain(t) != nil || Shortcut(t) != nil || DirectIntent(t) != nil || NaturalIntent(t) != nil {
+            said = "Switch to Smart mode in Settings to run local commands."
+            return
+        }
+        listedControls = []
+        let prepared = preview
+        cancelWork(keepPreparedDisplay:warmingDisplay && prepared?.intent == QuickIntent(t) && prepared?.intent.visual == true)
+        begin()
+        speechEnded = spokenAt
+        recorder.beginSubmission(
+            text: t, mode: mode.rawValue, focusBundle: (expectedFocus ?? Focus())?.bundle ?? "unknown",
+            spokenAt: spokenAt, fromDictation: fromDictation)
+        if mode == .live {
+            liveTyped = t
+            if ready { liveRequest() }
+            return
+        }
+        if !permissions.control { refreshPermissions() }
+        let token = turn.epoch
+        job = Task {
+            do {
+                let result = try await route(t, token,prepared,expectedFocus)
+                try check(token)
+                finish(result)
+            } catch {
+                guard turn.accepts(token) else { return }
+                if error is URLError || error is Router.Failure { dollars = nil }
+                let reason =
+                    error is CancellationError ? "Stopped. The target changed." : error.localizedDescription
+                finish(
+                    completed > 0 ? "Completed \(completed) steps. Stopped before finishing the plan." : reason,
+                    error: error is CancellationError ? nil : error.localizedDescription,
+                    cancelled: error is CancellationError)
+            }
+        }
+    }
+
+    private func route(_ text: String, _ token: UInt64,_ prepared:Preparation?,_ expectedFocus:Focus?) async throws
+        -> String
+    {
+        let focus = Focus()
+        if let fixturePID {
+            guard let focus, focus.pid == fixturePID, mode == .local else { throw CancellationError() }
+        }
+        guard expectedFocus?.valid() != false else { throw CancellationError() }
+        if fixturePID == nil, let intent = NaturalIntent(text) {
+            // If an ambiguous name like "Messages" or "Settings" is visible on the active screen
+            // (e.g. left sidebar/navbar in Safari/Chrome/web apps), click the on-screen item instead of launching a separate Mac app.
+            if let uiLabel = intent.screenFirstLabel, permissions.screen {
+                if let snap = try? await currentScreenSnapshot(focus: focus, axSeed: [], token: token),
+                    let hit = ScreenMap.matchLocal(command: "click \(uiLabel)", in: snap.elements)
+                {
+                    recorder.recordRoute("local_screenmap_ui_first", detail: hit.label)
+                    let px = snap.frame.mapping.toImage(screenX: hit.rect.midX, screenY: hit.rect.midY)
+                    let action = AgentAction.click(x: floor(px.x), y: floor(px.y), button: .left, count: 1)
+                    let effect = try await physical(
+                        ParsedCall(action: action, modelSaysRisky: strictConfirmations, intent: "Click \(hit.label)"),
+                        snap.frame, focus, fullScreen: true, token)
+                    return effect.observe ? "Clicked \(hit.label)." : effect.message
+                }
+            }
+            recorder.recordRoute("natural", detail: "\(intent)")
+            screenSnapshot = nil
+            return try await natural(intent, focus, token)
+        }
+        if fixturePID == nil, let runningApp = matchRunningApp(for: text) {
+            let appName = runningApp.localizedName ?? "App"
+            let explicitSwitch = text.lowercased().hasPrefix("switch ") || text.lowercased().hasPrefix("go back to ") || text.lowercased().hasSuffix(" app")
+            if !explicitSwitch && permissions.screen,
+                let snap = try? await currentScreenSnapshot(focus: focus, axSeed: [], token: token),
+                let hit = ScreenMap.matchLocal(command: "click \(appName)", in: snap.elements)
+            {
+                recorder.recordRoute("local_screenmap_ui_first", detail: hit.label)
+                let px = snap.frame.mapping.toImage(screenX: hit.rect.midX, screenY: hit.rect.midY)
+                let action = AgentAction.click(x: floor(px.x), y: floor(px.y), button: .left, count: 1)
+                let effect = try await physical(
+                    ParsedCall(action: action, modelSaysRisky: strictConfirmations, intent: "Click \(hit.label)"),
+                    snap.frame, focus, fullScreen: true, token)
+                return effect.observe ? "Clicked \(hit.label)." : effect.message
+            }
+            recorder.recordRoute("natural_running_app", detail: appName)
+            return try await natural(.openApp(appName, preferScreen: false), focus, token)
+        }
+        if let action = DirectIntent(text) {
+            guard fixturePID == nil else {throw CancellationError()}
+            recorder.recordRoute("direct", detail: "\(action)")
+            return try await direct(action,focus,token)
+        }
+        if let action = Shortcut(text) {
+            guard fixturePID == nil else { throw CancellationError() }
+            recorder.recordRoute("shortcut", detail: "\(action)")
+            return try await shortcut(action, focus, token)
+        }
+        if text.localizedCaseInsensitiveContains("turn "), let correction = ToggleCorrection(text) {
+            guard let focus, permissions.control else { return "I need a visible switch to apply that correction." }
+            let index = try await windowIndex.read(focus, force: true)
+            try check(token)
+            guard focus.valid(), index.complete, let revised = correction.resolve(index.items) else {
+                return "I couldn’t verify the corrected switch. Please repeat the final command."
+            }
+            recorder.recordRoute("local_correction")
+            return try await resolve([.control(revised)], focus: focus, token: token, index: index, allowModel: false)
+                ?? "The corrected switch is no longer available."
+        }
+        let rawChain = Planner.chain(text)
+        let cloudReady = fixturePID == nil && mode == .budget && KeyStore.load() != nil
+        let chain: [PlanStep]? = (rawChain?.isEmpty == true && cloudReady && !text.lowercased().hasPrefix("fill fields "))
+            ? nil : rawChain
+        if let focus, chain == nil, let command = Planner.field(text) {
+            recorder.recordRoute("window_action", detail: "\(command)")
+            return try await windowAction(command, focus, token)
+        }
+        if listing?.focus.valid() == false { clearListing() }
+        let single = Planner.canonical(text)
+        let req = Request(single)
+        var evidence = focus.flatMap { prepared?.current(QuickIntent(text), $0) == true ? prepared : nil }
+        var index = ControlIndex()
+        if let chain {
+            guard let focus, !chain.isEmpty, permissions.control else {
+                return "Use up to five distinct switches or fields. Put a replacement last."
+            }
+            recorder.recordRoute("chain", detail: "\(chain.count) steps")
+            index = try await windowIndex.read(focus, force: true)
+            try check(token)
+            times.mark(.controls)
+            let hasEdit = chain.contains { $0.kind == "edit" }
+            return try await resolve(chain, focus: focus, token: token, index: index, allowModel: !hasEdit)
+                ?? "Couldn’t match all steps. Nothing changed."
+        }
+        if let focus, permissions.control, let req {
+            index = try await windowIndex.read(focus)
+            try check(token)
+            guard focus.valid() else { throw CancellationError() }
+            let currentItems = index.items
+            if evidence?.items != currentItems { evidence = nil }
+            let found = evidence?.matches ?? req.matches(currentItems)
+            if found.isEmpty || (found.count == 1 && !index.controls[found[0]].valid(in: focus)) {
+                // One read-only recovery. Never replay a dispatched operation.
+                index = try await windowIndex.read(focus, force: true)
+                try check(token)
+                if evidence?.items != index.items {evidence = nil}
+            }
+            usedPreparation = evidence != nil
+            if usedPreparation { recorder.recordPreparationUsed(ocrReused: false) }
+            times.mark(.controls)
+            let allowCloudAX = fixturePID != nil || strictConfirmations || !permissions.screen
+            if let message = try await resolve(
+                [.control(single)], focus: focus, token: token, index: index, allowModel: true,
+                allowCloudModel: allowCloudAX, prepared: evidence)
+            {
+                return message
+            }
+            if req.role == .field || req.role == .toggle {
+                return "No reliable match. Check the control name or list controls."
+            }
+        }
+        // Prefer a fresh, exact map hit over running OCR again on a second image.
+        if fixturePID == nil, permissions.screen, let focus, let snap = screenSnapshot,
+           snap.isFresh(for: focus), req?.role == nil, req?.verb != .point,
+           let hit = ScreenMap.matchLocal(command: text, in: snap.elements),
+           focus.hit(CGPoint(x: hit.rect.midX, y: hit.rect.midY)) != nil {
+            usedPreparation = true
+            recorder.recordPreparationUsed(ocrReused: true)
+            recorder.recordRoute("prepared_screenmap", detail: hit.label)
+            times.mark(.frame)
+            let px = snap.frame.mapping.toImage(screenX: hit.rect.midX, screenY: hit.rect.midY)
+            let action = AgentAction.click(x: floor(px.x), y: floor(px.y), button: .left, count: 1)
+            return try await physical(
+                ParsedCall(action: action, modelSaysRisky: strictConfirmations, intent: "Click \(hit.label)"),
+                snap.frame, focus, fullScreen: true, token
+            ).message
+        }
+        var current: Frame?
+        let useVision = permissions.screen && focus != nil && req != nil && req?.role != .toggle && req?.role != .field
+        if useVision && !visionReady {
+            for _ in 0..<12 where !visionReady { try await Task.sleep(for: .milliseconds(20)) }
+            try check(token)
+        }
+        if useVision, visionReady, let req, let focus {
+            let frame = try await capturer.capture().crop(focus.bounds)
+            current = frame
+            try check(token)
+            times.mark(.frame)
+            guard focus.valid() else { throw CancellationError() }
+            let items:[Candidate]
+            if let reused = evidence?.ocr?.verified(frame) {
+                items = reused
+                recorder.recordPreparationUsed(ocrReused: true)
+                log("Reused unchanged local text")
+            } else {
+                items = try await Task.detached { try LocalVision.read(frame) }.value
+            }
+            try check(token)
+            if req.matches(items, ocr: true).count > 1 {
+                recorder.recordRoute("local_ocr", detail: "ambiguous")
+                return "Several labels match. Specify which one."
+            }
+            if let i = req.ocrIndex(items) {
+                recorder.recordRoute("local_ocr", detail: items[i].label)
+                let hint = items[i]
+                if req.verb == .point {
+                    guard focus.valid() else { throw CancellationError() }
+                    times.mark(.dispatch)
+                    overlay.pointAt(hint.center, label: hint.label)
+                    return "Found \(hint.label) with Vision."
+                }
+                if let hit = focus.hit(hint.center) {
+                    let related = index.controls.filter {
+                        AX.owns($0.node, hit) && $0.item.rect.contains(hint.center)
+                    }
+                    if related.count == 1, let c = related.first, req.role == nil || req.role == c.item.role {
+                        return try await native(c, req, focus, token, suggested: strictConfirmations)
+                    }
+                    let px = frame.mapping.toImage(screenX: hint.center.x, screenY: hint.center.y)
+                    let action = AgentAction.click(x: floor(px.x), y: floor(px.y), button: .left, count: 1)
+                    return try await physical(
+                        ParsedCall(
+                            action: action, modelSaysRisky: strictConfirmations,
+                            intent: strictConfirmations ? "OCR match: \(hint.label)" : "Click \(hint.label)"),
+                        frame, focus, fullScreen: false, token
+                    ).message
+                }
+            }
+        }
+        try check(token)
+        if fixturePID != nil {
+            guard focus?.valid() == true else { throw CancellationError() }
+        }
+        // Local screen map, then a bounded list of labels for Smart mode.
+        var warmSnap: ScreenSnapshot?
+        if fixturePID == nil && permissions.screen {
+            warmSnap = try await currentScreenSnapshot(focus: focus, axSeed: index.items, token: token)
+            try check(token)
+            if let snap = warmSnap, let hit = ScreenMap.matchLocal(command: text, in: snap.elements) {
+                recorder.recordRoute("local_screenmap", detail: hit.label)
+                let px = snap.frame.mapping.toImage(screenX: hit.rect.midX, screenY: hit.rect.midY)
+                let action = AgentAction.click(x: floor(px.x), y: floor(px.y), button: .left, count: 1)
+                return try await physical(
+                    ParsedCall(action: action, modelSaysRisky: strictConfirmations, intent: "Click \(hit.label)"),
+                    snap.frame, focus, fullScreen: true, token
+                ).message
+            }
+        }
+        let key = mode == .budget ? KeyStore.load() : nil
+        if key == nil && useVision && !visionReady {
+            return "Text recognition is warming up. Try again in a second."
+        }
+        if key == nil && !permissions.screen {
+            return "Turn on Screen Recording in Settings to see the screen."
+        }
+        guard let key else {
+            return mode == .local
+                ? "Couldn’t find that on screen locally. Try an app, website, or button name."
+                : "Add an OpenAI API key in Settings for multi-step screen tasks, or try “open Chrome”, “go to YouTube”, or clicking a button."
+        }
+        guard permissions.screen else { return "Turn on Screen Recording in Settings to see the screen." }
+        if fixturePID == nil, !strictConfirmations, !preferDetail, let snap = warmSnap,
+            snap.elements.count >= 4 || !runningAppNames().isEmpty
+        {
+            if let reply = try await screenMapLoop(key, text, snap, focus, token) {
+                return reply
+            }
+        }
+        let fullScreen = shouldUseFullScreen(for: text, focus: focus)
+        let frame: Frame
+        if !fullScreen, let current {
+            frame = current
+        } else if fullScreen, let snap = warmSnap, snap.isFresh(for: focus) {
+            frame = snap.frame
+        } else {
+            let captured = try await capturer.capture()
+            frame = fullScreen ? captured : try captured.crop(focus?.bounds)
+        }
+        return try await visual(key, text, frame, focus, fullScreen: fullScreen, token)
+    }
+
+    private func currentScreenSnapshot(focus: Focus?, axSeed: [Candidate], token: UInt64) async throws -> ScreenSnapshot {
+        if let snap = screenSnapshot, snap.isFresh(for: focus), !snap.elements.isEmpty {
+            usedPreparation = true
+            recorder.recordPreparationUsed(ocrReused: true)
+            times.mark(.frame)
+            return snap
+        }
+        let capturedAt = ProcessInfo.processInfo.systemUptime
+        let frame = try await capturer.capture()
+        try check(token)
+        times.mark(.frame)
+        // Pixel-verified fast reuse: skip expensive OCR when live pixels match the warmed snapshot.
+        if let snap = screenSnapshot, snap.matchesPixels(of: frame, for: focus) {
+            usedPreparation = true
+            recorder.recordPreparationUsed(ocrReused: true)
+            let refreshed = ScreenSnapshot(
+                capturedAt: capturedAt,
+                origin: focus,
+                frame: frame,
+                fingerprint: snap.fingerprint,
+                elements: snap.elements)
+            screenSnapshot = refreshed
+            return refreshed
+        }
+        let axItems: [Candidate]
+        if !axSeed.isEmpty {
+            axItems = axSeed
+        } else if let focus, permissions.control, let idx = try? await windowIndex.read(focus) {
+            axItems = idx.items
+        } else {
+            axItems = []
+        }
+        let ocrItems = (try? await Task.detached(priority: .userInitiated) {
+            try LocalVision.readFast(frame)
+        }.value) ?? []
+        try check(token)
+        let elements = ScreenMap.build(ax: axItems, ocr: ocrItems)
+        let snap = ScreenSnapshot(
+            capturedAt: capturedAt,
+            origin: focus,
+            frame: frame,
+            fingerprint: frame.fingerprint(around: nil),
+            elements: elements)
+        screenSnapshot = snap
+        return snap
+    }
+
+    private enum ScreenMapAction {
+        case physical(ParsedCall, label: String, screenPoint: CGPoint?)
+        case native(NaturalIntent, label: String)
+    }
+
+    private struct ParsedScreenMapStep {
+        let action: ScreenMapAction
+        let done: Bool
+    }
+
+    private func runningAppNames() -> [String] {
+        var seen = Set<String>()
+        var names: [String] = []
+        let myPID = ProcessInfo.processInfo.processIdentifier
+        for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular && !app.isTerminated && app.processIdentifier != myPID {
+            if let name = app.localizedName, !name.isEmpty, seen.insert(name).inserted {
+                names.append(name)
+            }
+        }
+        return Array(names.prefix(16))
+    }
+
+    private func shouldIncludeWholeDisplay(for text: String, focus: Focus?) -> Bool {
+        guard let focus, let bounds = focus.bounds else { return true }
+        let displayArea = max(1, focus.displayBounds.width * focus.displayBounds.height)
+        let windowArea = bounds.width * bounds.height
+        // In split view or multi-window layouts, keep visible sibling apps in the shortlist.
+        if (windowArea / displayArea) < 0.85 { return true }
+        return shouldUseFullScreen(for: text, focus: focus)
+    }
+
+    private func parseScreenMapCall(
+        name: String, args: String, elements: [ScreenElement], frame: Frame
+    ) -> ParsedScreenMapStep? {
+        guard let data = args.data(using: .utf8),
+            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return nil }
+        let risky = (obj["needs_confirmation"] as? Bool) ?? false
+        let done = (obj["done"] as? Bool) ?? false
+        let intent = (obj["intent"] as? String) ?? ""
+        switch name {
+        case "open_app":
+            guard let rawName = (obj["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                !rawName.isEmpty
+            else { return nil }
+            let resolved = NaturalIntent.resolveAppAlias(rawName) ?? rawName
+            return ParsedScreenMapStep(
+                action: .native(.openApp(resolved, preferScreen: false), label: "Open \(resolved)"),
+                done: done)
+        case "open_url":
+            guard let rawURL = (obj["url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                let url = URL(string: rawURL),
+                url.scheme == "https", url.user == nil, url.password == nil, let host = url.host,
+                host.contains(".")
+            else { return nil }
+            return ParsedScreenMapStep(
+                action: .native(.openURL(url, label: host), label: "Open \(host)"),
+                done: done)
+        case "arrange_windows":
+            guard let layoutRaw = (obj["layout"] as? String)?.lowercased() else { return nil }
+            func cleanApp(_ key: String) -> String? {
+                guard let s = (obj[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty else {
+                    return nil
+                }
+                return NaturalIntent.resolveAppAlias(s) ?? s
+            }
+            let layout: NaturalIntent.WindowLayout
+            let label: String
+            switch layoutRaw {
+            case "split":
+                let l = cleanApp("left_app")
+                let r = cleanApp("right_app")
+                layout = .split(left: l, right: r)
+                label = "Split view"
+            case "swap":
+                layout = .swapSides
+                label = "Swap sides"
+            case "left": layout = .tile(.left, app: cleanApp("app")); label = "Tile left"
+            case "right": layout = .tile(.right, app: cleanApp("app")); label = "Tile right"
+            case "top": layout = .tile(.top, app: cleanApp("app")); label = "Tile top"
+            case "bottom": layout = .tile(.bottom, app: cleanApp("app")); label = "Tile bottom"
+            case "maximize": layout = .tile(.maximize, app: cleanApp("app")); label = "Maximize"
+            case "center": layout = .tile(.center, app: cleanApp("app")); label = "Center window"
+            default: return nil
+            }
+            return ParsedScreenMapStep(
+                action: .native(.windowLayout(layout), label: label),
+                done: done)
+        case "click_element":
+            guard let id = (obj["id"] as? NSNumber)?.intValue,
+                let el = elements.first(where: { $0.id == id })
+            else { return nil }
+            let count = ((obj["count"] as? NSNumber)?.intValue == 2) ? 2 : 1
+            let sp = CGPoint(x: el.rect.midX, y: el.rect.midY)
+            let px = frame.mapping.toImage(screenX: sp.x, screenY: sp.y)
+            return ParsedScreenMapStep(
+                action: .physical(
+                    ParsedCall(
+                        action: .click(x: floor(px.x), y: floor(px.y), button: .left, count: count),
+                        modelSaysRisky: risky,
+                        intent: intent.isEmpty ? "Click \(el.label)" : intent),
+                    label: el.label, screenPoint: sp),
+                done: done)
+        case "point_at_element":
+            guard let id = (obj["id"] as? NSNumber)?.intValue,
+                let el = elements.first(where: { $0.id == id })
+            else { return nil }
+            let label = (obj["label"] as? String) ?? el.label
+            let sp = CGPoint(x: el.rect.midX, y: el.rect.midY)
+            let px = frame.mapping.toImage(screenX: sp.x, screenY: sp.y)
+            return ParsedScreenMapStep(
+                action: .physical(
+                    ParsedCall(
+                        action: .pointAt(x: floor(px.x), y: floor(px.y), label: label),
+                        modelSaysRisky: false,
+                        intent: label),
+                    label: label, screenPoint: sp),
+                done: true)
+        case "scroll":
+            guard let dy = (obj["dy"] as? NSNumber)?.intValue, dy != 0 else { return nil }
+            let clamped = max(-20, min(20, dy))
+            return ParsedScreenMapStep(
+                action: .physical(
+                    ParsedCall(
+                        action: .scroll(
+                            x: Double(frame.mapping.imageWidth / 2),
+                            y: Double(frame.mapping.imageHeight / 2),
+                            dx: 0, dy: clamped),
+                        modelSaysRisky: false,
+                        intent: clamped > 0 ? "Scroll down" : "Scroll up"),
+                    label: clamped > 0 ? "Scroll down" : "Scroll up", screenPoint: nil),
+                done: done)
+        case "type_text", "press_keys":
+            guard let parsed = try? Tools.parse(name: name, argumentsJSON: args, mapping: frame.mapping) else {
+                return nil
+            }
+            return ParsedScreenMapStep(
+                action: .physical(parsed, label: parsed.action.summary, screenPoint: nil),
+                done: done)
+        default:
+            return nil
+        }
+    }
+
+    private static func isLikelySingleClickCommand(_ text: String) -> Bool {
+        let lower = text.lowercased()
+        let multiHints = [
+            " and ", " then ", " type ", " write ", " enter ", " search ", " inside ", " into ",
+            " send ", " reply ", " fill ", " paste ", " message ",
+        ]
+        if multiHints.contains(where: { lower.contains($0) }) { return false }
+        let singlePrefixes = [
+            "open ", "click ", "tap ", "press ", "go to ", "go back to ", "back to ", "show ", "select ", "switch to ",
+        ]
+        return singlePrefixes.contains(where: { lower.hasPrefix($0) })
+    }
+
+    /// Text-only screen-map loop (~250–500 ms per round, up to 3 batched steps per round).
+    /// Returns nil ONLY if the model asks for a screenshot (`NEED_SCREENSHOT`) so the caller falls back seamlessly to `visual(...)`.
+    private func screenMapLoop(
+        _ key: String, _ text: String, _ initial: ScreenSnapshot, _ initialFocus: Focus?, _ token: UInt64
+    ) async throws -> String? {
+        var snap = initial
+        var focus = initialFocus
+        var history: [String] = []
+        var clickedPoints: [CGPoint] = []
+        let singleClickGoal = Self.isLikelySingleClickCommand(text)
+        for _ in 0..<4 {
+            try check(token)
+            phase = .thinking
+            log("ScreenMap · " + VisionTier.budget.rawValue)
+            let searchBounds = shouldIncludeWholeDisplay(for: text, focus: focus) ? focus?.displayBounds : focus?.bounds
+            let candidates = ScreenMap.shortlist(
+                snap.elements, command: text, bounds: searchBounds, focusBounds: focus?.bounds)
+            let openApps = runningAppNames()
+            guard !candidates.isEmpty || !openApps.isEmpty else {
+                return history.isEmpty ? nil : "No visible controls. Check the result."
+            }
+            recorder.recordRoute("screenmap_luna", detail: "\(candidates.count) items")
+            let result = try await Router.screenMap(
+                key, command: text, appBundle: focus?.bundle, openApps: openApps,
+                elements: candidates, history: history, batch: true, fullAccess: fullAccessMode)
+            try check(token)
+            times.mark(.reply)
+            bill(result.dollars)
+            let replyTrimmed = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if result.calls.isEmpty {
+                if replyTrimmed.contains("NEED_SCREENSHOT") {
+                    guard history.isEmpty else { return "Stopped before repeating earlier actions. Check the result." }
+                    log("ScreenMap requested screenshot fallback")
+                    return nil
+                }
+                return replyTrimmed.isEmpty ? "Done." : replyTrimmed
+            }
+            let calls = Array(result.calls.prefix(3))
+            var shouldObserve = false
+            var lastMessage = "Done."
+            var markedDone = false
+            var clickedSingle = false
+            var ranNative = false
+            for (idx, tool) in calls.enumerated() {
+                try check(token)
+                guard let name = tool["name"] as? String, let args = tool["arguments"] as? String,
+                    let step = parseScreenMapCall(name: name, args: args, elements: candidates, frame: snap.frame)
+                else {
+                    return history.isEmpty ? nil : lastMessage
+                }
+                switch step.action {
+                case .native(let nativeIntent, let label):
+                    recorder.recordRoute("action", detail: "Native · \(label)")
+                    let msg = try await natural(nativeIntent, focus, token)
+                    lastMessage = msg
+                    ranNative = true
+                    let entry = "\(label) (\(msg))"
+                    history.append(entry)
+                    currentCommandSteps.append(entry)
+                    if step.done { markedDone = true }
+                    shouldObserve = true
+                    if !step.done {
+                        // Give switched/launched app a moment to render before continuing.
+                        try await Task.sleep(for: .milliseconds(160))
+                        try check(token)
+                        focus = Focus()
+                    }
+                case .physical(let call, let label, let screenPoint):
+                    // Block clicking within 28pt of a spot already clicked during this command.
+                    if let sp = screenPoint,
+                        clickedPoints.contains(where: { hypot($0.x - sp.x, $0.y - sp.y) < 28 })
+                    {
+                        return lastMessage
+                    }
+                    recorder.recordRoute("action", detail: "\(call.action.summary) · \(call.intent)")
+                    let isIntermediate = idx < calls.count - 1
+                    let effect = try await physical(
+                        call, snap.frame, focus, fullScreen: true, batchedStep: isIntermediate, token)
+                    lastMessage = screenPoint != nil && effect.observe ? "Clicked \(label)." : effect.message
+                    if let sp = screenPoint {
+                        clickedPoints.append(sp)
+                        let entry = "Clicked '\(label)' @\(Int(sp.x)),\(Int(sp.y))"
+                        history.append(entry)
+                        currentCommandSteps.append(entry)
+                        if calls.count == 1 { clickedSingle = true }
+                    } else {
+                        history.append(call.action.summary)
+                        currentCommandSteps.append(call.action.summary)
+                    }
+                    if step.done { markedDone = true }
+                    shouldObserve = effect.observe
+                    if !effect.observe { return lastMessage }
+                }
+                // After a native app/window switch in a multi-step command, re-read the new screen immediately.
+                if ranNative && !markedDone { break }
+            }
+            // Stop immediately with ZERO extra thinking rounds once done or a single-click navigation goal succeeded.
+            if markedDone || (singleClickGoal && clickedSingle) {
+                return lastMessage
+            }
+            guard shouldObserve else { return lastMessage }
+            // Refresh live screen map for the next round.
+            screenSnapshot = nil
+            focus = Focus()
+            snap = try await currentScreenSnapshot(focus: focus, axSeed: [], token: token)
+            if snap.elements.isEmpty && openApps.isEmpty { return "Stopped after the screen changed. Check the result." }
+        }
+        return "Reached the step limit. Check the result."
+    }
+
+    private func matchRunningApp(for text: String) -> NSRunningApplication? {
+        let lower = text.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: " .?!"))
+        if lower.contains(" and ") || lower.contains(" then ") { return nil }
+        let prefixes = ["switch back to ", "switch to ", "go back to ", "open "]
+        guard let prefix = prefixes.first(where: { lower.hasPrefix($0) }) else { return nil }
+        var target = String(lower.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+        if target.hasPrefix("the ") { target = String(target.dropFirst(4)) }
+        if target.hasSuffix(" app") { target = String(target.dropLast(4)).trimmingCharacters(in: .whitespaces) }
+        guard target.count >= 2 else { return nil }
+        let apps = NSWorkspace.shared.runningApplications.filter {
+            $0.activationPolicy == .regular && !$0.isTerminated
+        }
+        guard let idx = DirectIntent.exact(target, in: apps.map { $0.localizedName ?? "" }) else { return nil }
+        return apps[idx]
+    }
+
+    private func shouldUseFullScreen(for text: String, focus: Focus?) -> Bool {
+        guard let focus, let bounds = focus.bounds else { return true }
+        let lower = text.lowercased()
+        let crossAppHints = [
+            "open ", "switch ", "launch ", "go to ", "dock", "menu bar", "desktop", "spotlight",
+            "finder", "chrome", "safari", "slack", "mail", "notes", "messages", "terminal",
+            "settings", " and ", " then ",
+        ]
+        if crossAppHints.contains(where: { lower.contains($0) }) { return true }
+        let displayArea = max(1, focus.displayBounds.width * focus.displayBounds.height)
+        let windowArea = bounds.width * bounds.height
+        return (windowArea / displayArea) >= 0.45
+    }
+
+    func native(_ control: Control, _ req: Request, _ focus: Focus, _ token: UInt64, suggested: Bool)
+        async throws -> String
+    {
+        try check(token)
+        let c = control.item
+        if req.verb == .point {
+            guard control.valid(in: focus) else { throw CancellationError() }
+            times.mark(.dispatch)
+            overlay.pointAt(c.center, label: c.label)
+            return "Found \(c.label)."
+        }
+        guard control.valid(in: focus) else { return "Control moved or is covered. Try again." }
+        let op = control.operation(req.verb)
+        if op == .already {
+            if suggested { return "Suggested control \(c.label) already has that value. Check the match." }
+            completed += 1
+            times.mark(.verified)
+            return "\(c.label) already has the requested value."
+        }
+        if case .toggle = req.verb, c.state == nil { return "Can't read the current switch state." }
+        let click = AgentAction.click(
+            x: 0, y: 0, button: .left, count: op == .physical && c.role == .row && req.verb == .open ? 2 : 1)
+        let review =
+            strictConfirmations
+            ? (suggested || c.role == .button || c.role == .link || op == .physical
+                || (c.role == .toggle && c.state == nil))
+            : (suggested || (c.role == .toggle && c.state == nil))
+        let intent = suggested ? "Requested “\(req.query)” → \(c.label)" : c.label
+        let call = ParsedCall(action: click, modelSaysRisky: review, intent: intent)
+        try await approve(call, c.label, focus.bundle, focus, token)
+        try check(token)
+        guard control.valid(in: focus) else { throw CancellationError() }
+        phase = .acting
+        times.mark(.dispatch)
+        recorder.recordRoute("action", detail: "native \(op) · \(c.label)")
+        overlay.feedback(c.center, duration: actionSpeed.pointerDuration)
+        if op == .physical {
+            try await hands.click(
+                at: c.center, button: .left, count: c.role == .row && req.verb == .open ? 2 : 1
+            ) {
+                self.turn.accepts(token) && control.valid(in: focus)
+            }
+        } else {
+            let result = control.perform(op)
+            guard result == .success else {
+                return "Accessibility could not confirm the action (\(result.rawValue)). No retry."
+            }
+        }
+        for delay in [0, 12, 24, 48, 96, 180, 300, 400] {
+            if delay > 0 { try await Task.sleep(for: .milliseconds(delay)) }
+            try check(token)
+            if control.verified(op, in: focus) {
+                completed += 1
+                windowIndex.update(control)
+                times.mark(.verified)
+                return "Verified \(c.label)."
+            }
+            if c.role == .button || c.role == .link {
+                if !focus.valid() || AX.title(control.node) != c.label {
+                    return strictConfirmations ? "Control changed. Outcome unverified." : "Clicked \(c.label)."
+                }
+            }
+        }
+        return strictConfirmations
+            ? "Action dispatched. I couldn't verify the result, so I stopped."
+            : "Clicked \(c.label)."
+    }
+
+    private static func isSafeNavigationKey(_ combo: KeyCombo, inSendingApp: Bool) -> Bool {
+        if combo.isDelete && combo.command { return false }
+        if combo.isReturn && inSendingApp { return false }
+        let noMods = !combo.command && !combo.shift && !combo.option && !combo.control
+        if noMods {
+            return [36, 48, 49, 51, 53, 115, 116, 119, 121, 123, 124, 125, 126].contains(combo.keyCode)
+        }
+        if combo.command && !combo.shift && !combo.option && !combo.control {
+            return [49, 37, 17, 3, 15, 8, 0, 6, 33, 30].contains(combo.keyCode)
+        }
+        if combo.control && !combo.command && !combo.option {
+            return combo.keyCode == 48
+        }
+        return false
+    }
+
+    private static func destructiveReason(for call: ParsedCall, target: String?) -> String? {
+        if case .pressKeys(let combo, _) = call.action, combo.isDelete && combo.command {
+            return "Delete with Command"
+        }
+        let combined = Request.normalize((target ?? "") + " " + call.intent)
+        let terms = Set(combined.split(separator: " ").map(String.init))
+        let destructive: Set<String> = [
+            "delete", "remove", "trash", "discard", "erase", "reset", "uninstall",
+            "buy", "purchase", "pay", "checkout", "transfer", "order", "subscribe", "password",
+        ]
+        if !terms.isDisjoint(with: destructive) || combined.contains("sign out") || combined.contains("log out") {
+            return (target?.isEmpty == false ? target! : call.intent)
+        }
+        return nil
+    }
+
+    @discardableResult
+    private func approve(
+        _ call: ParsedCall, _ target: String?, _ bundle: String?, _ focus: Focus?, _ token: UInt64
+    ) async throws -> Bool {
+        try check(token)
+        if strictConfirmations, let focus {
+            guard focus.valid() else { throw CancellationError() }
+        }
+        if fullAccessMode {
+            // Fast / Full-Access mode: hands-free for everything you ask; only confirm destructive/financial/account actions.
+            if let reason = Self.destructiveReason(for: call, target: target) {
+                let action = call.action.point == nil ? call.action.summary : "Click"
+                let appName = bundle?.split(separator: ".").last.map(String.init) ?? "Mac"
+                try await review("\(appName) · \(action) · \(reason)", token)
+                return true
+            }
+            return false
+        }
+        let policy = SafetyPolicy()
+        let inSendingApp = bundle.map(policy.sendingApps.contains) ?? false
+        let verdict: SafetyPolicy.Verdict
+        if !strictConfirmations, !call.modelSaysRisky,
+            case .pressKeys(let combo, _) = call.action,
+            Self.isSafeNavigationKey(combo, inSendingApp: inSendingApp)
+        {
+            verdict = policy.check(
+                ParsedCall(action: .move(x: 0, y: 0), modelSaysRisky: false, intent: call.intent),
+                frontmostBundleID: bundle, target: target)
+        } else if !strictConfirmations, !call.modelSaysRisky, inSendingApp, case .click = call.action {
+            // In Balanced mode, allow non-sending navigation/draft clicks inside messaging apps; only ask on Send/risky words.
+            verdict = policy.check(
+                ParsedCall(action: .move(x: 0, y: 0), modelSaysRisky: false, intent: call.intent),
+                frontmostBundleID: bundle, target: target)
+        } else {
+            let effectiveTarget: String?
+            if !strictConfirmations, target?.isEmpty != false {
+                effectiveTarget = call.intent.isEmpty ? "UI element" : call.intent
+            } else {
+                effectiveTarget = target
+            }
+            verdict = policy.check(call, frontmostBundleID: bundle, target: effectiveTarget)
+        }
+        if case .ask(let reason) = verdict {
+            let name = (target?.isEmpty == false ? target! : reason)
+            let action = call.action.point == nil ? call.action.summary : "Click"
+            let appName = bundle?.split(separator: ".").last.map(String.init) ?? "Mac"
+            let prefix = strictConfirmations ? (bundle ?? "app") : appName
+            let detail =
+                "\(prefix) · \(action) · \(name)"
+                + (call.intent.isEmpty || call.intent == name ? "" : " · " + String(call.intent.prefix(80)))
+            try await review(detail, token)
+            return true
+        }
+        return false
+    }
+    func review(_ detail: String, _ token: UInt64) async throws {
+        try check(token)
+        phase = .needsYou
+        let reviewStart = ProcessInfo.processInfo.systemUptime
+        recorder.recordApprovalRequested(detail)
+        let ok = await withCheckedContinuation { continuation in
+            let p = Pending(reason: detail) { continuation.resume(returning: $0) }
+            pending = p
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(30))
+                if self?.pending?.id == p.id { self?.answer(false) }
+            }
+        }
+        try check(token)
+        let waitMs = max(0, ProcessInfo.processInfo.systemUptime - reviewStart) * 1000
+        recorder.recordApprovalResolved(allowed: ok, waitMs: waitMs)
+        times.reviewed(since: reviewStart)
+        guard ok else { throw CaptureError.failed("Declined. No action taken.") }
+    }
+    func answer(_ ok: Bool) {
+        if ok {
+            // Brief grace period so moving the mouse off the Allow button never cancels the action you just approved.
+            ignoreTakeoverUntil = ProcessInfo.processInfo.systemUptime + 1.4
+        }
+        let current = pending
+        pending = nil
+        current?.resolve(ok)
+    }
+
+    private struct Effect {
+        let message: String
+        let observe: Bool
+    }
+    private func physical(
+        _ call: ParsedCall, _ frame: Frame, _ focus: Focus?, fullScreen: Bool = false, batchedStep: Bool = false,
+        _ token: UInt64
+    ) async throws -> Effect {
+        try check(token)
+        guard let pinned = focus, pinned.valid(), frame.display == pinned.display else { throw CancellationError() }
+        let point: CGPoint? = call.action.point.map { x, y in
+            let a = frame.mapping.toScreen(imageX: floor(x), imageY: floor(y))
+            return CGPoint(x: a.x, y: a.y)
+        }
+        if case .pointAt(_, _, let label) = call.action, let point {
+            times.mark(.dispatch)
+            overlay.pointAt(point, label: label)
+            return Effect(message: "Pointed to \(label).", observe: false)
+        }
+        if case .wait(let seconds) = call.action {
+            try await Task.sleep(for: .seconds(seconds))
+            return Effect(message: "Waited.", observe: true)
+        }
+        guard permissions.control else { throw CaptureError.failed("Enable Accessibility to use controls.") }
+        let before = strictConfirmations
+            ? focus.flatMap { f in point.map { f.hit($0) } ?? AX.element(f.app, "AXFocusedUIElement") }
+            : (point.map { AX.hit($0) } ?? focus.flatMap { AX.element($0.app, "AXFocusedUIElement") } ?? AX.focusedElement())
+        if strictConfirmations && before == nil {
+            throw CaptureError.failed("Target unavailable or protected.")
+        }
+        if let before,
+            AX.text(before, "AXSubrole") == "AXSecureTextField"
+                || AX.text(before, "AXRole") == "AXSecureTextField"
+        {
+            throw CaptureError.failed("Stopped — won’t interact with a password field.")
+        }
+        let label = before.map(AX.title) ?? ""
+        let targetBundle = before.flatMap(AX.ownerBundle) ?? focus?.bundle
+        let original = frame.fingerprint(around: point)
+        let keyboard = point == nil
+        let click: Bool = {
+            if case .click = call.action { return true }
+            return false
+        }()
+        // In Careful/strict mode, every click/key requires review; in Skydive Smart mode, only risky/messaging actions ask.
+        let reviewed = ParsedCall(
+            action: call.action,
+            modelSaysRisky: strictConfirmations ? (call.modelSaysRisky || click || keyboard) : call.modelSaysRisky,
+            intent: call.intent)
+        if strictConfirmations, click, let point {
+            overlay.pointAt(point, label: label.isEmpty ? "Review click" : String(label.prefix(40)))
+        }
+        _ = try await approve(reviewed, label, targetBundle, focus, token)
+        try check(token)
+        func valid() -> Bool {
+            guard turn.accepts(token), !Task.isCancelled, pinned.valid() else { return false }
+            if strictConfirmations {
+                guard let focus, focus.valid(), let before else { return false }
+                let hit = point.map { focus.hit($0) } ?? AX.element(focus.app, "AXFocusedUIElement")
+                guard let hit, CFEqual(hit, before), AX.title(hit) == label else { return false }
+                return true
+            }
+            if keyboard, let before {
+                guard let current = AX.element(pinned.app, "AXFocusedUIElement"), CFEqual(current, before)
+                else { return false }
+            }
+            if let cur = point.map({ AX.hit($0) }) ?? AX.focusedElement(),
+                AX.text(cur, "AXSubrole") == "AXSecureTextField" || AX.text(cur, "AXRole") == "AXSecureTextField"
+            {
+                return false
+            }
+            return true
+        }
+        guard valid() else { throw CancellationError() }
+        if click || (strictConfirmations && (keyboard || call.modelSaysRisky)) {
+            let now = try await capturer.capture(fresh: true).crop(fullScreen ? nil : focus?.bounds)
+            try check(token)
+            guard valid(), frame.mapping == now.mapping,
+                !FrameGate.differs(original, now.fingerprint(around: point), pixelThreshold: 18, fraction: 0.04)
+            else {
+                throw CaptureError.failed("Target changed. Ask again.")
+            }
+        }
+        phase = .acting
+        times.mark(.dispatch)
+        let actionDetail: String = {
+            switch call.action {
+            case .typeText(let text): return "Type “\(SessionRedactor.sanitize(text))”"
+            default: return call.action.summary
+            }
+        }()
+        recorder.recordRoute("exec", detail: "\(actionDetail) · \(SessionRedactor.sanitize(call.intent))")
+        if let point { overlay.feedback(point, duration: actionSpeed.pointerDuration) }
+        switch call.action {
+        case .click(_, _, let button, let count):
+            try await hands.click(at: point!, button: button, count: count, valid: valid)
+        case .move: hands.move(to: point!)
+        case .scroll(_, _, let dx, let dy): hands.scroll(at: point!, dx: dx, dy: dy)
+        case .typeText(let text): try await hands.type(text, valid: valid)
+        case .pressKeys(let combo, _): hands.press(combo)
+        default: break
+        }
+        try check(token)
+        if case .move = call.action { return Effect(message: "Pointer moved.", observe: true) }
+        screenSnapshot = nil
+        if batchedStep && !strictConfirmations {
+            try await Task.sleep(for: .milliseconds(120))
+            try check(token)
+            return Effect(message: "Done.", observe: true)
+        }
+        let delays = strictConfirmations ? [25, 45, 70, 110, 160, 240] : [25, 45, 75, 120]
+        for delay in delays {
+            try await Task.sleep(for: .milliseconds(delay))
+            try check(token)
+            if let focus, !focus.valid() {
+                if strictConfirmations {
+                    return Effect(message: "Window changed. Check the result.", observe: false)
+                }
+                return Effect(message: "Screen updated.", observe: true)
+            }
+            let captured = try await capturer.capture()
+            let after = fullScreen ? captured : try captured.crop(focus?.bounds)
+            try check(token)
+            if FrameGate.differs(
+                original, after.fingerprint(around: point), pixelThreshold: 12, fraction: 0.003)
+            {
+                return Effect(message: "Done.", observe: true)
+            }
+        }
+        if !strictConfirmations {
+            switch call.action {
+            case .click, .typeText, .pressKeys, .scroll:
+                return Effect(message: "Action sent. No visible change to verify.", observe: false)
+            default:
+                break
+            }
+        }
+        return Effect(
+            message: strictConfirmations ? "No visible change detected. Stopped without retrying." : "Done.",
+            observe: false)
+    }
+
+    private func visual(
+        _ key: String, _ text: String, _ initial: Frame, _ initialFocus: Focus?, fullScreen: Bool, _ token: UInt64
+    ) async throws -> String {
+        var current = initial
+        var focus = initialFocus
+        var history: [String] = []
+        var tier: VisionTier = preferDetail ? .detail : .budget
+        let maxSteps = strictConfirmations ? 5 : 10
+        let allowBatch = !strictConfirmations
+        for _ in 0..<maxSteps {
+            try check(token)
+            if strictConfirmations {
+                guard focus?.valid() == true else { throw CancellationError() }
+            }
+            phase = .thinking
+            times.mark(.frame)
+            log("Vision · " + tier.rawValue)
+            recorder.recordRoute(tier == .budget ? "vision_luna" : "vision_terra", detail: tier.rawValue)
+            var activeFrame = current
+            var result = try await Router.vision(
+                key, command: text, frame: activeFrame, history: history, tier: tier, batch: allowBatch)
+            try check(token)
+            times.mark(.reply)
+            bill(result.dollars)
+            if tier.needsDetail(reply: result.text, callCount: result.calls.count) {
+                if strictConfirmations { guard focus?.valid() == true else { throw CancellationError() } }
+                tier = .detail
+                log("More visual detail requested · " + tier.rawValue)
+                recorder.recordRoute("vision_terra", detail: tier.rawValue)
+                let captured = try await capturer.capture(fresh: true)
+                current = fullScreen ? captured : try captured.crop(focus?.bounds)
+                activeFrame = current
+                try check(token)
+                result = try await Router.vision(
+                    key, command: text, frame: activeFrame, history: history, tier: tier, batch: allowBatch)
+                try check(token)
+                bill(result.dollars)
+            }
+            if result.calls.isEmpty { return result.text.isEmpty ? "Done." : result.text }
+            let calls = allowBatch ? Array(result.calls.prefix(3)) : result.calls
+            if !allowBatch && calls.count != 1 { return "Stopped before taking multiple actions." }
+            var shouldObserve = false
+            var lastMessage = "Done."
+            for (idx, tool) in calls.enumerated() {
+                try check(token)
+                guard let name = tool["name"] as? String, let args = tool["arguments"] as? String else {
+                    return "Stopped on invalid action."
+                }
+                let parsed = try Tools.parse(name: name, argumentsJSON: args, mapping: activeFrame.mapping)
+                if history.contains(parsed.action.summary) && calls.count == 1 { return "Stopped before repeating an action." }
+                recorder.recordRoute("action", detail: "\(parsed.action.summary) · \(parsed.intent)")
+                let isIntermediate = idx < calls.count - 1
+                let effect = try await physical(
+                    parsed, activeFrame, focus, fullScreen: fullScreen, batchedStep: isIntermediate, token)
+                lastMessage = effect.message
+                history.append(parsed.action.summary)
+                shouldObserve = effect.observe
+                if !effect.observe { return lastMessage }
+            }
+            guard shouldObserve else { return lastMessage }
+            if !strictConfirmations { focus = Focus() }
+            let captured = try await capturer.capture(fresh: true)
+            current = fullScreen ? captured : try captured.crop(focus?.bounds)
+        }
+        return "Reached the step limit. Check the result."
+    }
+
+    // Live voice mode uses a single socket. Actions are accepted only after response.done
+    // for the current response and the exact frame that was attached to it.
+    private func connect() {
+        guard let key = KeyStore.load(), !key.isEmpty, permissions.screen else {
+            let hasKey = KeyStore.load()?.isEmpty == false
+            recorder.recordDiagnostic("live_blocked", details: ["has_key": hasKey, "perm_screen": permissions.screen])
+            stop(reason: hasKey ? "Live voice requires Screen Recording permission." : "Live voice requires an OpenAI API key in Settings.")
+            return
+        }
+        phase = .connecting
+        said = "Connecting to Live voice…"
+        sessionModel = model
+        ready = false
+        let token = turn.epoch
+        job = Task { [weak self] in
+            guard let self else { return }
+            if self.micOn && !self.permissions.mic {
+                _ = await VoiceIO.requestMic()
+                self.refreshPermissions()
+                guard self.isOn, self.turn.accepts(token) else { return }
+                if !self.permissions.mic {
+                    self.recorder.recordDiagnostic("live_mic_denied")
+                    self.stop(reason: "Microphone access is off. Allow Glider in System Settings → Privacy & Security → Microphone.")
+                    return
+                }
+            }
+            guard self.isOn, self.turn.accepts(token) else { return }
+            let socket = RealtimeConnection()
+            self.connection = socket
+            self.liveMic = self.micOn && self.permissions.mic
+            self.recorder.recordDiagnostic(
+                "live_connecting", details: ["model": self.sessionModel, "live_mic": self.liveMic])
+            socket.onClose = { [weak self, weak socket] reason in
+                Task { @MainActor in
+                    guard let self, let socket, self.connection === socket else { return }
+                    self.recorder.recordDiagnostic("live_closed", details: ["reason": reason ?? "normal"])
+                    self.stop(reason: reason ?? "Disconnected.")
+                }
+            }
+            socket.onEvent = { [weak self, weak socket] raw in
+                DispatchQueue.main.async {
+                    guard let self, let socket, self.connection === socket else { return }
+                    self.event(raw, socket)
+                }
+            }
+            socket.connect(apiKey: key, model: self.sessionModel)
+        }
+    }
+    private func liveRequest() {
+        guard let socket = connection, ready, !waiting else { return }
+        let epoch = turn.epoch
+        waiting = true
+        phase = .thinking
+        job = Task {
+            do {
+                if let priming {
+                    await priming.value
+                    try check(epoch)
+                    self.priming = nil
+                }
+                let f = Focus()
+                let frame = try await capturer.capture(fresh: liveSteps > 0).crop(f?.bounds)
+                try check(epoch)
+                guard let jpeg = frame.jpeg else { throw CancellationError() }
+                times.mark(.frame)
+                liveFrame = frame
+                liveFocus = f
+                let m = frame.mapping
+                socket.send(
+                    Realtime.screenImage(
+                        jpeg: jpeg,
+                        note: "Current screen \(m.imageWidth)x\(m.imageHeight). Use pixels of this image only.")
+                )
+                if let t = liveTyped {
+                    socket.send(Realtime.userText(t))
+                    liveTyped = nil
+                }
+                if spokenTurn {
+                    socket.send(Realtime.createResponse)
+                } else {
+                    socket.send(["type": "response.create", "response": ["output_modalities": ["text"]]])
+                }
+            } catch {
+                if turn.accepts(epoch) { stop(reason: error.localizedDescription) }
+            }
+        }
+    }
+    private func event(_ raw: String, _ socket: RealtimeConnection) {
+        guard let data = raw.data(using: .utf8),
+            let e = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return }
+        let response = e["response"] as? [String: Any]
+        let rid = (e["response_id"] ?? response?["id"]) as? String
+        if e["type"] as? String == "response.created" {
+            guard waiting, let rid, turn.bind(rid, to: turn.epoch) else {
+                stop(reason: "Unexpected response. Stopped.")
+                return
+            }
+            return
+        }
+        if let rid, turn.responseID != rid { return }
+        switch Realtime.parse(raw) {
+        case .created:
+            recorder.recordDiagnostic("live_session_created", details: ["live_mic": liveMic])
+            socket.send(
+                Realtime.sessionUpdate(
+                    model: sessionModel, voice: voice, voiceInput: liveMic, imageWidth: 1280, imageHeight: 1280)
+            )
+        case .sessionReady:
+            guard !ready else { return }
+            ready = true
+            recorder.recordDiagnostic("live_session_ready", details: ["live_mic": liveMic])
+            if liveMic {
+                let rec = recorder
+                voiceIO.onMicLevel = { [weak self] level in
+                    Task { @MainActor [weak self] in self?.micLevel = level }
+                }
+                voiceIO.onMicChunk = { [weak socket, weak rec] chunk in
+                    rec?.appendLiveMicChunk(chunk)
+                    socket?.send(Realtime.appendAudio(chunk))
+                }
+                do {
+                    try voiceIO.start(listen: true)
+                    recorder.recordDiagnostic("live_mic_started")
+                } catch {
+                    recorder.recordDiagnostic("live_mic_failed", details: ["error": error.localizedDescription])
+                    stop(reason: error.localizedDescription)
+                    return
+                }
+            }
+            if liveTyped != nil {
+                liveRequest()
+            } else {
+                phase = .listening
+                said = "Listening… just speak."
+            }
+        case .userStartedSpeaking:
+            voiceIO.interrupt()
+            if waiting || phase == .acting || phase == .needsYou {
+                let reconnect = isOn
+                stop(reason: "Interrupted.")
+                if reconnect { start() }
+                return
+            }
+            cancelWork()
+            spokenTurn = true
+            begin()
+            recorder.beginLiveVoiceTurn(focusBundle: Focus()?.bundle ?? "unknown")
+            // Start the local stream during speech. Never upload a provisional frame.
+            // Only the current turn may send an image, after the utterance ends.
+            priming = Task { [weak self] in
+                guard let self, self.permissions.screen, !Task.isCancelled else { return }
+                _ = try? await self.capturer.capture()
+            }
+        case .userStoppedSpeaking:
+            if spokenTurn {
+                started = ProcessInfo.processInfo.systemUptime
+                times = StepTimes(now: started)
+                recorder.endLiveVoiceSpeech()
+                liveRequest()
+            }
+        case .audio(let pcm):
+            times.mark(.reply)
+            if spokenTurn {
+                recorder.appendLiveReplyAudio(pcm)
+                voiceIO.play(pcm16: pcm)
+            }
+        case .assistantTextDelta(let s):
+            times.mark(.reply)
+            said += s
+        case .assistantTextDone(let s): if !s.isEmpty { said = s }
+        case .toolCall(let id, let name, let args):
+            guard waiting, rid != nil else { return }
+            times.mark(.reply)
+            if liveCall != nil { duplicateCall = true }
+            liveCall = (id, name, args)
+        case .responseDone(let status):
+            guard waiting, rid != nil else { return }
+            waiting = false
+            times.mark(.reply)
+            turn.invalidate()
+            bill(Pricing.usd(model: sessionModel, usage: response?["usage"] as? [String: Any] ?? [:]))
+            guard status == "completed", !duplicateCall else {
+                stop(reason: "Incomplete or multiple actions. Stopped.")
+                return
+            }
+            if let output = response?["output"] as? [[String: Any]] {
+                let calls = output.filter { $0["type"] as? String == "function_call" }
+                guard calls.count <= 1 else {
+                    stop(reason: "Multiple actions. Stopped.")
+                    return
+                }
+                if let call = calls.first {
+                    guard let id = call["call_id"] as? String, let name = call["name"] as? String,
+                        let args = call["arguments"] as? String, call["status"] as? String == "completed"
+                    else {
+                        stop(reason: "Incomplete tool call.")
+                        return
+                    }
+                    liveCall = (id, name, args)
+                } else {
+                    liveCall = nil
+                }
+            }
+            guard let (id, name, args) = liveCall, let frame = liveFrame else {
+                finish(said)
+                liveFrame = nil
+                liveFocus = nil
+                return
+            }
+            liveCall = nil
+            liveSteps += 1
+            recorder.recordRoute("live_tool", detail: name)
+            let epoch = turn.epoch
+            let f = liveFocus
+            job = Task {
+                do {
+                    let call = try Tools.parse(name: name, argumentsJSON: args, mapping: frame.mapping)
+                    let outcome = try await physical(call, frame, f, fullScreen: f?.bounds == nil, epoch)
+                    try check(epoch)
+                    socket.send(Realtime.toolResult(callID: id, output: outcome.message))
+                    if outcome.observe && liveSteps < 5 { liveRequest() } else { finish(outcome.message) }
+                } catch {
+                    guard turn.accepts(epoch) else { return }
+                    socket.send(Realtime.toolResult(callID: id, output: "Stopped. No retry."))
+                    finish(error.localizedDescription)
+                }
+            }
+        case .error(let s):
+            recorder.recordDiagnostic("live_server_error", details: ["error": s])
+            stop(reason: s)
+        case .other: break
+        }
+    }
+
+    // MARK: Demo (no key, no network, no clicks)
+
+    func runDemo() {
+        guard !isOn, !demoRunning else { return }
+        demoRunning = true
+        activity = []
+        overlay.rebuild()
+        overlay.setActive(true)
+        Task {
+            let screen = NSScreen.screens.first!
+            let b = CGDisplayBounds(screen.displayID ?? CGMainDisplayID())
+            let steps: [(String, CGPoint, String)] = [
+                (
+                    "This is how Glider shows you where things are.", CGPoint(x: b.minX + 22, y: b.minY + 12),
+                    "Apple menu"
+                ),
+                (
+                    "It flies its own pointer, so you always see what it is about to touch.",
+                    CGPoint(x: b.midX, y: b.midY), "Middle of the screen"
+                ),
+                ("Your menu bar icons live up here.", CGPoint(x: b.maxX - 140, y: b.minY + 12), "Menu bar"),
+                (
+                    "In a real session it clicks and types here, and asks before sending or deleting.",
+                    CGPoint(x: b.midX, y: b.maxY - 40), "Dock"
+                ),
+            ]
+            for (line, point, label) in steps {
+                guard demoRunning else { break }
+                said = line
+                phase = .acting
+                await overlay.flyPointer(to: point, duration: 0.45)
+                overlay.pointAt(point, label: label)
+                log("Point at \(label)")
+                try? await Task.sleep(nanoseconds: 1_800_000_000)
+            }
+            if demoRunning {
+                said = "Demo done. Try a local command."
+                demoRunning = false
+                phase = .idle
+                overlay.setActive(false)
+            }
+        }
+    }
+
+    // MARK: Helpers
+
+    func refreshPermissions() {
+        permissions = Permissions.current()
+        refreshInputMute()
+    }
+
+    func refreshInputMute() {
+        guard fixturePID == nil else {
+            inputMutedDevice = nil
+            return
+        }
+        if let status = VoiceIO.defaultInputStatus(), status.isEffectivelySilent {
+            inputMutedDevice = status.name
+            recorder.recordDiagnostic(
+                "mic_hardware_muted",
+                details: ["device": status.name, "muted": status.muted, "volume": status.volume ?? -1])
+        } else {
+            inputMutedDevice = nil
+        }
+    }
+
+    func unmuteInput() {
+        _ = VoiceIO.unmuteDefaultInput()
+        refreshInputMute()
+        if inputMutedDevice == nil {
+            if isOn && mode != .live && micOn {
+                said = "Microphone unmuted — listening…"
+                if !dictating { dictate(preserveStatus: true) }
+            } else {
+                said = "Microphone unmuted."
+            }
+        }
+    }
+
+    private func log(_ line: String) {
+        activity.append(line)
+        if activity.count > 30 { activity.removeFirst(activity.count - 30) }
+    }
+
+    static func quote(_ s: String) -> String {
+        let data = (try? JSONSerialization.data(withJSONObject: [s])) ?? Data("[\"\"]".utf8)
+        return String(String(decoding: data, as: UTF8.self).dropFirst().dropLast())
+    }
+}
+
+extension AgentAction {
+    var isPointOnly: Bool {
+        switch self {
+        case .pointAt, .wait: return true
+        default: return false
+        }
+    }
+}
+
+struct Permissions: Equatable {
+    var screen: Bool, control: Bool, mic: Bool
+    static func current() -> Permissions {
+        Permissions(
+            screen: ScreenCapturer.hasPermission, control: InputExecutor.hasPermission,
+            mic: VoiceIO.micPermission == .authorized)
+    }
+    var allGood: Bool { screen && control && mic }
+}

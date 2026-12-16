@@ -1,0 +1,94 @@
+import XCTest
+@testable import GliderCore
+
+final class V06Tests: XCTestCase {
+    func testSpokenSplits() {
+        let cases = [
+            ("split the screen with Claude and Gemini", "Claude", "Antigravity"),
+            ("I told you to split the screen on the left side Gemini on the right side Claude", "Antigravity", "Claude"),
+            ("split screen with Telegram and Antigravity", "Telegram", "Antigravity"),
+            ("split screen with Telegram Claude", "Telegram", "Claude"),
+            ("split screen Telegram on left cloud on the right hand", "Telegram", "Claude"),
+            ("split screen on the right Safari and on the left Google Chrome", "Google Chrome", "Safari"),
+            ("split screen Microsoft Excel Visual Studio Code", "Microsoft Excel", "Visual Studio Code"),
+            ("Split view with Gemini and Notes", "Antigravity", "Notes")
+        ]
+        for (text, left, right) in cases {
+            XCTAssertEqual(NaturalIntent(text), .windowLayout(.split(left: left,right: right)), text)
+        }
+        XCTAssertEqual(NaturalIntent("open Gemini"), .openApp("Antigravity"))
+        XCTAssertNil(NaturalIntent("open cloud"))
+        XCTAssertNil(NaturalIntent("split screen with Mail and Contacts then write hello"))
+        XCTAssertNil(NaturalIntent("split screen on the left Mail on the left Notes"))
+    }
+
+    func testCorrectionsOnlyForUniqueKnownSwitches() throws {
+        let items = ["Preview mode", "Preview limits"].map { Candidate($0, .toggle, .zero) }
+        let fix = try XCTUnwrap(ToggleCorrection("Turn off preview mode no preview limits"))
+        XCTAssertEqual(fix.resolve(items), "turn off preview limits")
+        XCTAssertNil(fix.resolve(items + [items[1]]))
+        XCTAssertNil(fix.resolve([items[1]]))
+        XCTAssertNil(ToggleCorrection("type turn off preview mode no preview limits"))
+        XCTAssertNil(ToggleCorrection("turn on a no b then send"))
+        XCTAssertNil(ToggleCorrection("turn on preview mode no"))
+        XCTAssertTrue(SpeechEndpoint.isIncomplete("Please turn off"))
+        XCTAssertTrue(SpeechEndpoint.isIncomplete("turn on Preview mode no"))
+        XCTAssertFalse(SpeechEndpoint.isIncomplete("turn on Preview mode"))
+    }
+
+    func testShortlistAndExactTarget() {
+        let bounds = CGRect(x: 0, y: 0, width: 800, height: 600)
+        let elements = (1...90).map { i in
+            ScreenElement(id: i, label: i == 89 ? "Keys" : "Control \(i)", role: "link",
+                          rect: CGRect(x: i == 90 ? 1000 : 10, y: i, width: 60, height: 20), fromAX: true)
+        }
+        let picks = ScreenMap.shortlist(elements, command: "open keys", bounds: bounds)
+        XCTAssertEqual(picks.count, 48)
+        XCTAssertEqual(picks.first?.id, 89)
+        XCTAssertFalse(picks.contains { $0.id == 90 })
+        XCTAssertNil(ScreenMap.matchLocal(command: "open Control 1", in: Array(elements.dropFirst())))
+        XCTAssertNil(ScreenMap.matchLocal(command: "click Control 11", in: elements + [elements[10]]))
+        XCTAssertEqual(ScreenMap.matchLocal(command: "go back to the keys", in: elements)?.id, 89)
+    }
+
+    func testSwitchInflectionDoesNotOverrideALiteralMatch() throws {
+        let request = try XCTUnwrap(Request("Enable showing annotations"))
+        let items = [Candidate("Show annotations", .toggle, .zero), Candidate("Show annotation count", .toggle, .zero)]
+        XCTAssertEqual(request.matches(items), [0])
+        XCTAssertEqual(request.matches(items + [Candidate("Showing annotations", .toggle, .zero)]), [2])
+        XCTAssertTrue(request.matches([Candidate("Show annotations", .button, .zero)]).isEmpty)
+    }
+
+    func testGeometryRequiresPositionAndSize() {
+        let desired = CGRect(x: 720, y: 25, width: 720, height: 875)
+        XCTAssertTrue(LayoutCheck.matches(desired.offsetBy(dx: 1, dy: -1), desired))
+        XCTAssertFalse(LayoutCheck.matches(desired.offsetBy(dx: -720, dy: 0), desired))
+        XCTAssertFalse(LayoutCheck.matches(desired.insetBy(dx: 16, dy: 4), desired))
+        XCTAssertFalse(LayoutCheck.matches(nil, desired))
+    }
+
+    func testExtendedNaturalNavAndSplitViewShortlist() {
+        XCTAssertEqual(NaturalIntent("close this tab"), .browserNav(.closeTab))
+        XCTAssertEqual(NaturalIntent("reopen closed tab"), .browserNav(.reopenTab))
+        XCTAssertEqual(NaturalIntent("focus address bar"), .browserNav(.addressBar))
+        XCTAssertEqual(NaturalIntent("zoom in"), .browserNav(.zoomIn))
+        XCTAssertEqual(NaturalIntent("zoom out"), .browserNav(.zoomOut))
+        XCTAssertEqual(NaturalIntent("reset zoom"), .browserNav(.resetZoom))
+        XCTAssertEqual(NaturalIntent("scroll to top"), .scroll(dy: -20))
+        XCTAssertEqual(NaturalIntent("scroll to bottom"), .scroll(dy: 20))
+        XCTAssertEqual(NaturalIntent("minimize window"), .windowLayout(.minimize(app: nil)))
+        XCTAssertEqual(NaturalIntent("minimize Telegram"), .windowLayout(.minimize(app: "Telegram")))
+
+        // Split-view shortlist keeps visible sibling-window targets while still boosting focused window & input fields.
+        let display = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let rightHalf = CGRect(x: 720, y: 0, width: 720, height: 900)
+        let items = [
+            ScreenElement(id: 1, label: "Azizbek Karimjanov", role: "text", rect: CGRect(x: 60, y: 180, width: 140, height: 22), fromAX: false),
+            ScreenElement(id: 2, label: "Write a message...", role: "field", rect: CGRect(x: 320, y: 820, width: 300, height: 34), fromAX: true),
+            ScreenElement(id: 3, label: "Settings", role: "button", rect: CGRect(x: 800, y: 100, width: 90, height: 28), fromAX: true),
+        ]
+        let picks = ScreenMap.shortlist(items, command: "text Azizbek saying hello", bounds: display, focusBounds: rightHalf)
+        XCTAssertEqual(picks.first?.id, 1)
+        XCTAssertEqual(picks[1].id, 2)
+    }
+}

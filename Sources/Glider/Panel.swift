@@ -1,0 +1,774 @@
+import AppKit
+import Combine
+import GliderCore
+import SwiftUI
+
+/// A floating voice pill that stays above all apps without pulling focus away from your work.
+final class GliderPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+}
+
+/// Hover and expansion state shared by the window controller and the SwiftUI view.
+@MainActor
+final class PanelUIState: ObservableObject {
+    @Published var hovered = false
+    @Published var settingsOpen = false
+    /// The part of the panel that is actually drawn, in window coordinates (top-left origin).
+    var hitRect: CGRect = .zero
+    var onHitRectChange: (() -> Void)?
+    private var collapseTask: Task<Void, Never>?
+
+    func setHovering(_ inside: Bool) {
+        if inside {
+            collapseTask?.cancel()
+            collapseTask = nil
+            if !hovered { hovered = true }
+        } else if hovered && collapseTask == nil {
+            // A short grace period, so a pointer that slips past the edge doesn't snap it shut.
+            collapseTask = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(180))
+                guard !Task.isCancelled, let self else { return }
+                self.collapseTask = nil
+                self.hovered = false
+            }
+        }
+    }
+}
+
+/// Lets the first click land even though Glider never becomes the active app.
+final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+@MainActor
+final class PanelController {
+    /// The window never changes size. Everything moves inside it, driven by one SwiftUI animation,
+    /// so there is no window jump to hide. Clicks pass straight through wherever nothing is drawn.
+    static let canvas = CGSize(width: 400, height: 560)
+
+    let panel: GliderPanel
+    let uiState = PanelUIState()
+    private var monitors: [Any] = []
+
+    init(agent: Agent) {
+        panel = GliderPanel(
+            contentRect: CGRect(origin: .zero, size: Self.canvas),
+            styleMask: [.nonactivatingPanel, .borderless, .fullSizeContentView],
+            backing: .buffered, defer: false)
+        panel.isFloatingPanel = true
+        panel.level = .statusBar
+        panel.isMovableByWindowBackground = true
+        panel.backgroundColor = .clear
+        panel.isOpaque = false
+        panel.hasShadow = false
+        panel.acceptsMouseMovedEvents = true
+        panel.ignoresMouseEvents = true
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+
+        let host = FirstMouseHostingView(rootView: AnyView(
+            PanelView()
+                .environmentObject(agent)
+                .environmentObject(uiState)))
+        host.sizingOptions = []
+        panel.contentView = host
+
+        uiState.onHitRectChange = { [weak self] in self?.trackPointer() }
+        // Watch the pointer everywhere (it works while another app is active, and needs no permission).
+        if let m = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged], handler: { [weak self] _ in
+            MainActor.assumeIsolated { self?.trackPointer() }
+        }) { monitors.append(m) }
+        if let m = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged], handler: { [weak self] e in
+            MainActor.assumeIsolated { self?.trackPointer() }
+            return e
+        }) { monitors.append(m) }
+    }
+
+    /// Top centre of the display the pointer is on.
+    func show() {
+        let screen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main!
+        let x = round(screen.visibleFrame.midX - Self.canvas.width / 2)
+        let y = round(screen.visibleFrame.maxY - 4 - Self.canvas.height)
+        panel.setFrameOrigin(CGPoint(x: x, y: y))
+        panel.orderFrontRegardless()
+        trackPointer()
+    }
+
+    func toggleVisible() { panel.isVisible ? panel.orderOut(nil) : show() }
+
+    /// Takes clicks only over the drawn part, and opens or closes the drawer on hover.
+    private func trackPointer() {
+        guard panel.isVisible else { return }
+        let r = uiState.hitRect
+        guard r.width > 0 else { return }
+        let f = panel.frame
+        let drawn = CGRect(x: f.minX + r.minX, y: f.maxY - r.maxY, width: r.width, height: r.height)
+            .insetBy(dx: -4, dy: -4)
+        let inside = drawn.contains(NSEvent.mouseLocation)
+        if panel.ignoresMouseEvents == inside { panel.ignoresMouseEvents = !inside }
+        uiState.setHovering(inside)
+    }
+}
+
+struct PanelView: View {
+    @EnvironmentObject var agent: Agent
+    @EnvironmentObject var uiState: PanelUIState
+    @AppStorage("showActivityLog") private var showActivityLog = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private static let brandLogo: NSImage? = {
+        guard let url = Bundle.main.url(forResource: "GliderLogo", withExtension: "png") else { return nil }
+        return NSImage(contentsOf: url)
+    }()
+
+    @State private var askedAt = Date()
+
+    private var isVoiceLive: Bool {
+        agent.dictating || (agent.mode == .live && agent.isOn && agent.phase == .listening && agent.micOn)
+    }
+
+    private var mustShowDetails: Bool {
+        agent.pending != nil
+            || agent.inputMutedDevice != nil
+            || !agent.permissions.allGood
+            || !agent.listedControls.isEmpty
+            || uiState.settingsOpen
+    }
+
+    private var isExpanded: Bool {
+        uiState.hovered || mustShowDetails
+    }
+
+    private var isWorking: Bool { agent.isOn || agent.demoRunning }
+
+    /// Colours that sweep around the edge while Glider works; they hint at what it is doing.
+    private var liveColors: [Color] {
+        switch agent.phase {
+        case .needsYou, .paused: return [.orange, .yellow, .orange.opacity(0.35), .orange]
+        case .failed: return [.red, .red.opacity(0.4), .red]
+        case .thinking, .connecting: return [.purple, .accentBlue, .pink, .purple]
+        case .listening: return [.accentBlue, .cyan, .mint, .accentBlue]
+        default: return [.accentBlue, .cyan, .white.opacity(0.9), .accentBlue]
+        }
+    }
+
+    // Opening springs out with a little life; closing is quicker and doesn't bounce.
+    private var openMotion: Animation {
+        reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.26, dampingFraction: 0.84)
+    }
+    private var closeMotion: Animation {
+        reduceMotion ? .easeOut(duration: 0.1) : .spring(response: 0.18, dampingFraction: 1)
+    }
+
+    /// Content fades in just after the shape starts growing, and leaves before it shrinks.
+    private var reveal: AnyTransition {
+        if reduceMotion { return .opacity }
+        return .asymmetric(
+            insertion: .opacity.combined(with: .offset(y: -4)).animation(.easeOut(duration: 0.18).delay(0.05)),
+            removal: .opacity.animation(.easeOut(duration: 0.07)))
+    }
+
+    /// Which parts of the card are showing. The island eases to its new size when this changes.
+    private var layoutKey: [Int] {
+        [agent.pending == nil ? 0 : 1, agent.inputMutedDevice == nil ? 0 : 1, agent.permissions.allGood ? 0 : 1,
+         min(3, (agent.said.count + 47) / 48),           // roughly how many lines the message takes
+         min(6, agent.listedControls.count),
+         showActivityLog ? min(5, agent.activity.count) : 0,
+         isWorking ? 1 : 0, isVoiceLive ? 1 : 0]
+    }
+
+    var body: some View {
+        island
+            .background(GeometryReader { g in
+                Color.clear
+                    .onAppear { reportDrawn(g.frame(in: .global)) }
+                    .onChange(of: g.frame(in: .global)) { _, r in reportDrawn(r) }
+            })
+            .padding(.top, 8)
+            .frame(width: PanelController.canvas.width, height: PanelController.canvas.height, alignment: .top)
+            .animation(isExpanded ? openMotion : closeMotion, value: isExpanded)
+            .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: layoutKey)
+            .animation(.easeOut(duration: 0.3), value: isWorking)
+            .sheet(isPresented: $uiState.settingsOpen) { SettingsView().environmentObject(agent) }
+            .onAppear { agent.refreshPermissions() }
+            .onChange(of: uiState.settingsOpen) { _, open in
+                if !open { uiState.onHitRectChange?() }
+            }
+            .onChange(of: agent.pending?.id) { _, id in
+                let panel = NSApp.windows.first { $0 is GliderPanel }
+                if id == nil {
+                    if panel?.isKeyWindow == true { panel?.resignKey() }
+                } else {
+                    askedAt = Date()
+                    panel?.makeKey()
+                    AccessibilityNotification.Announcement("Glider needs approval. Return allows, Escape declines.").post()
+                }
+            }
+    }
+
+    private func reportDrawn(_ r: CGRect) {
+        uiState.hitRect = r
+        uiState.onHitRectChange?()
+    }
+
+    /// One shape: a ring around the logo when closed, a card grown out of it when open.
+    /// The logo never moves; the shape grows around it.
+    private var island: some View {
+        let shape = RoundedRectangle(cornerRadius: isExpanded ? 22 : 26, style: .continuous)
+        return VStack(alignment: .leading, spacing: 10) {
+            header
+            if isExpanded { details.transition(reveal) }
+        }
+        .padding(.top, 5)
+        .padding(.horizontal, isExpanded ? 12 : 5)
+        .padding(.bottom, isExpanded ? 12 : 5)
+        .frame(width: isExpanded ? 360 : 52, alignment: .top)
+        .background(shape.fill(.ultraThickMaterial).shadow(color: .black.opacity(0.35), radius: 14, y: 6))
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(.white.opacity(isWorking ? 0 : 0.14), lineWidth: 1))
+        .overlay(LiveEdge(shape: shape, colors: liveColors, active: isWorking,
+                          level: isVoiceLive ? CGFloat(min(1, agent.micLevel)) : 0, still: reduceMotion))
+        .contentShape(shape)
+    }
+
+    private var header: some View {
+        HStack(spacing: 8) {
+            if isExpanded {
+                statusSide.frame(maxWidth: .infinity, alignment: .leading).transition(reveal)
+            }
+            logoButton
+            if isExpanded {
+                controlsSide.frame(maxWidth: .infinity, alignment: .trailing).transition(reveal)
+            }
+        }
+    }
+
+    private var statusSide: some View {
+        HStack(spacing: 7) {
+            Circle().fill(statusColor).frame(width: 7, height: 7)
+            Text(isWorking ? statusText : "Glider")
+                .font(.system(size: 13, weight: .semibold))
+                .lineLimit(1)
+                .help(statusText)
+                if isVoiceLive {
+                HStack(spacing: 2.5) {
+                    ForEach(0..<5, id: \.self) { i in
+                        let threshold = Float(i) * 0.16 + 0.03
+                        let active = agent.micLevel > threshold
+                        let barHeight: CGFloat = active
+                            ? CGFloat(6 + i * 2) + CGFloat(min(1, agent.micLevel)) * 4
+                            : CGFloat(5 + (i % 2) * 2)
+                        Capsule()
+                            .fill(active ? Color.green : Color.secondary.opacity(0.28))
+                            .frame(width: 3, height: 18)
+                            .scaleEffect(x: 1, y: barHeight / 18, anchor: .center)
+                            .animation(.smooth(duration: 0.08), value: agent.micLevel)
+                    }
+                }
+                .padding(.leading, 2)
+            }
+        }
+    }
+
+    private var controlsSide: some View {
+        HStack(spacing: 6) {
+            iconButton("gearshape", help: "Settings") { uiState.settingsOpen = true }
+            if isWorking {
+                if !agent.dictating && agent.mode != .live && !agent.demoRunning
+                    && (agent.phase == .listening || agent.phase == .paused) {
+                    iconButton("mic.fill", help: "Listen for another command") {
+                        agent.dictate()
+                    }
+                }
+                Button(action: { agent.stop(reason: "") }) { Label("Stop", systemImage: "stop.fill") }
+                    .buttonStyle(IslandPill(fill: Color(red: 0.78, green: 0.15, blue: 0.12)))
+                    .help("Stop (or press Esc twice)")
+            } else {
+                Button(action: { agent.start() }) { Label("Start", systemImage: "mic.fill") }
+                    .buttonStyle(IslandPill(fill: Color(red: 0.11, green: 0.42, blue: 0.85)))
+                    .help("Start talking (Control+Option+Space)")
+            }
+        }
+    }
+
+    private var details: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            if let p = agent.pending {
+                confirm(p)
+            } else if agent.dictating {
+                HStack(alignment: .center, spacing: 8) {
+                    Text(agent.said.isEmpty ? "Listening… just speak." : agent.said)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(agent.said.isEmpty ? Color.secondary : Color.primary.opacity(0.92))
+                        .lineLimit(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    Button("Finish") { agent.dictate() }
+                        .buttonStyle(IslandPill(fill: Color(red: 0.11, green: 0.42, blue: 0.85)))
+                        .help("Finish speaking and run now")
+                }
+            }
+            if let mutedDevice = agent.inputMutedDevice { mutedMicRow(mutedDevice) }
+            if !agent.permissions.allGood { permissionRow }
+
+            if !agent.dictating && !agent.said.isEmpty {
+                Text(agent.said)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(.primary.opacity(0.9))
+                    .lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if !agent.isOn && !agent.demoRunning {
+                Text("Click the logo or press ⌃⌥Space to talk · Esc twice to stop")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            if !agent.listedControls.isEmpty {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 5) {
+                        ForEach(Array(agent.listedControls.enumerated()), id: \.offset) { _, line in
+                            Text(line).font(.system(size: 11.5, design: .monospaced)).lineLimit(1)
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(height: min(CGFloat(agent.listedControls.count) * 20, 120))
+            }
+
+            if !agent.lastCost.isEmpty && !agent.dictating && agent.pending == nil {
+                Text(agent.lastCost).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            if showActivityLog && !agent.activity.isEmpty && agent.pending == nil && agent.listedControls.isEmpty { activityList }
+        }
+        .padding(.horizontal, 2)
+    }
+
+    /// The logo. Click to start or stop; hover to open the card.
+    private var logoButton: some View {
+        Button(action: { agent.toggle() }) {
+            ZStack {
+                if let logo = Self.brandLogo {
+                    Image(nsImage: logo)
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFill()
+                        .frame(width: 42, height: 42)
+                        .clipShape(Circle())
+                } else {
+                    Circle()
+                        .fill(Color.accentBlue.gradient)
+                        .frame(width: 42, height: 42)
+                        .overlay(
+                            Image(systemName: "paperplane.fill")
+                                .font(.system(size: 17, weight: .bold))
+                                .foregroundStyle(.white)
+                                .rotationEffect(.degrees(-20)))
+                }
+                if isWorking {
+                    Circle()
+                        .fill(statusColor)
+                        .frame(width: 10, height: 10)
+                        .overlay(Circle().stroke(Color.black.opacity(0.65), lineWidth: 1.5))
+                        .offset(x: 15, y: 15)
+                        .transition(.scale(scale: 0.3).combined(with: .opacity))
+                }
+            }
+            .frame(width: 42, height: 42)
+            .animation(reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.72), value: isWorking)
+            .contentShape(Circle())
+        }
+        .buttonStyle(OrbPressStyle())
+        .help(agent.isOn ? "Click to stop Glider (or Esc twice)" : "Click to start Glider (or ⌃⌥Space)")
+    }
+
+    private func confirm(_ p: Agent.Pending) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "hand.raised.fill").foregroundStyle(.orange)
+            VStack(alignment: .leading, spacing: 2) {
+                TimelineView(.periodic(from: askedAt, by: 1)) { context in
+                    let remaining = max(0, 30 - Int(context.date.timeIntervalSince(askedAt)))
+                    Text("Confirm action · \(remaining)s").font(.system(size: 12, weight: .semibold))
+                }
+                Text(p.reason).font(.system(size: 11.5)).foregroundStyle(.secondary).fixedSize(
+                    horizontal: false, vertical: true)
+            }
+            Spacer()
+            Button("Cancel") { agent.answer(false) }.controlSize(.small).keyboardShortcut(.cancelAction)
+            Button("Allow") {
+                guard Date().timeIntervalSince(askedAt) >= 1 else { NSSound.beep(); return }
+                agent.answer(true)
+            }
+                .keyboardShortcut(.defaultAction)
+                .buttonStyle(.borderedProminent)
+                .tint(.orange)
+                .controlSize(.small)
+        }
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.orange.opacity(0.14)))
+    }
+
+    private func mutedMicRow(_ device: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "mic.slash.fill").foregroundStyle(.orange)
+            Text("\(device) is muted on your Mac.")
+                .font(.system(size: 12, weight: .medium))
+                .lineLimit(1)
+            Spacer()
+            Button("Unmute") { agent.unmuteInput() }
+                .buttonStyle(.borderedProminent)
+                .tint(.orange)
+                .controlSize(.small)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.orange.opacity(0.14)))
+    }
+
+    private var permissionRow: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "lock.shield").foregroundStyle(.secondary)
+            Text("Permissions").font(.system(size: 11.5)).foregroundStyle(.secondary)
+            if !agent.permissions.screen {
+                chip("Screen") {
+                    ScreenCapturer.requestPermission()
+                    Settings.open("Privacy_ScreenCapture")
+                }
+            }
+            if !agent.permissions.control {
+                chip("Accessibility") {
+                    InputExecutor.requestPermission()
+                    Settings.open("Privacy_Accessibility")
+                }
+            }
+            if !agent.permissions.mic {
+                chip("Microphone") {
+                    Task {
+                        _ = await VoiceIO.requestMic()
+                        agent.refreshPermissions()
+                    }
+                }
+            }
+            Spacer()
+            Button("Refresh") { agent.refreshPermissions() }.controlSize(.small).buttonStyle(.borderless)
+        }
+    }
+
+    private var activityList: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            ForEach(Array(agent.activity.suffix(5).enumerated()), id: \.offset) { _, line in
+                Text(line).font(.system(size: 10.5, design: .monospaced)).foregroundStyle(.secondary).lineLimit(1)
+            }
+        }
+        .padding(.top, 2)
+    }
+
+    private func chip(_ title: String, _ action: @escaping () -> Void) -> some View {
+        Button(title, action: action).controlSize(.small).buttonStyle(.bordered)
+    }
+
+    private func iconButton(_ symbol: String, help: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 13)).frame(width: 24, height: 24)
+        }
+        .buttonStyle(.plain).foregroundStyle(.secondary).help(help)
+    }
+
+    private var statusText: String {
+        switch agent.phase {
+        case .idle: return agent.demoRunning ? "Demo" : "Ready"
+        case .connecting: return "Connecting…"
+        case .listening: return isVoiceLive ? "Listening" : "Ready"
+        case .thinking: return "Thinking…"
+        case .acting: return agent.demoRunning ? "Demo" : "Working…"
+        case .paused: return "Paused"
+        case .needsYou: return "Needs approval"
+        case .failed(let why): return why
+        }
+    }
+
+    private var statusColor: Color {
+        switch agent.phase {
+        case .idle: return .gray
+        case .connecting, .thinking: return .yellow
+        case .listening: return .green
+        case .acting: return .accentBlue
+        case .paused, .needsYou: return .orange
+        case .failed: return .red
+        }
+    }
+}
+
+/// A glow that sweeps around the island's edge while Glider works. Speaking louder makes it brighter.
+private struct LiveEdge<S: InsettableShape>: View {
+    let shape: S
+    let colors: [Color]
+    let active: Bool
+    let level: CGFloat
+    let still: Bool
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: nil, paused: !active || still)) { ctx in
+            let turn = still ? 0 : (ctx.date.timeIntervalSinceReferenceDate * 150).truncatingRemainder(dividingBy: 360)
+            let sweep = AngularGradient(colors: colors, center: .center, angle: .degrees(turn))
+            ZStack {
+                shape.stroke(sweep, lineWidth: 6 + level * 6).blur(radius: 9).opacity(0.5 + level * 0.4)
+                shape.strokeBorder(sweep, lineWidth: 1.6 + level * 1.4)
+            }
+            .animation(.smooth(duration: 0.12), value: level)
+        }
+        .opacity(active ? 1 : 0)
+        .allowsHitTesting(false)
+    }
+}
+
+/// A coloured pill that keeps its colour when the panel isn't focused.
+private struct IslandPill: ButtonStyle {
+    let fill: Color
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 11.5, weight: .semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(Capsule().fill(fill.opacity(configuration.isPressed ? 0.75 : 1)))
+            .scaleEffect(configuration.isPressed ? 0.96 : 1)
+            .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
+    }
+}
+
+private struct OrbPressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.94 : 1.0)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+    }
+}
+
+struct SettingsView: View {
+    @EnvironmentObject var agent: Agent
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage("showActivityLog") private var showActivityLog = false
+    @State private var key = ""
+    @State private var hasKey = KeyStore.load() != nil
+    @State private var speed: Agent.ActionSpeed = .fast
+    @State private var continuousVoice = true
+    @State private var autoFinish = true
+    @State private var speakResults = false
+    @State private var primeVision = true
+    @State private var preferDetail = false
+    @State private var confirmEveryAction = false
+    @State private var apple = false
+    @State private var remember = false
+    @State private var mode: Engine = .budget
+    @State private var model = ""
+    @State private var voice = ""
+    @State private var showAdvanced = false
+
+    private var speedDescription: String {
+        switch speed {
+        case .fast:
+            return "Hands-free control, including sending messages without confirmation. Flags recognized payment, deletion and account actions for review."
+        case .balanced:
+            return "Acts right away on clicks and drafts; asks before sending messages, posting, or deleting."
+        case .careful:
+            return "Asks for your approval before clicks, shortcuts, and opening links."
+        }
+    }
+
+    private func modeLabel(_ m: Engine) -> String {
+        switch m {
+        case .local: return "Local only"
+        case .budget: return "Smart"
+        case .live: return "Live voice"
+        }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 8) {
+                    if let url = Bundle.main.url(forResource: "GliderLogo", withExtension: "png"),
+                        let logo = NSImage(contentsOf: url)
+                    {
+                        Image(nsImage: logo)
+                            .resizable()
+                            .interpolation(.high)
+                            .scaledToFill()
+                            .frame(width: 24, height: 24)
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    }
+                    Text("Glider Settings").font(.headline)
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Speed & confirmation").font(.system(size: 12.5, weight: .semibold))
+                    Picker("Speed", selection: $speed) {
+                        ForEach(Agent.ActionSpeed.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    Text(speedDescription)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("OpenAI API key (optional)").font(.system(size: 12.5, weight: .semibold))
+                    SecureField(
+                        hasKey ? "Saved in Keychain. Paste a new key to replace it." : "sk-…",
+                        text: $key)
+                    Text(
+                        "Simple apps, websites, scrolling, and visible buttons work free on your Mac. Add an API key for multi-step voice tasks."
+                    )
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Divider()
+
+                DisclosureGroup("Advanced", isExpanded: $showAdvanced) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Mode").font(.system(size: 12, weight: .medium))
+                            Picker("Mode", selection: $mode) {
+                                ForEach(Engine.allCases, id: \.self) { Text(modeLabel($0)).tag($0) }
+                            }
+                            .pickerStyle(.segmented)
+                            .labelsHidden()
+                        }
+
+                        if mode == .live {
+                            HStack {
+                                TextField("Live model", text: $model)
+                                Picker("Voice", selection: $voice) {
+                                    ForEach(
+                                        [
+                                            "marin", "cedar", "alloy", "ash", "ballad", "coral", "echo", "sage",
+                                            "shimmer", "verse",
+                                        ], id: \.self
+                                    ) { Text($0) }
+                                }.frame(width: 150)
+                            }
+                        } else {
+                            Toggle("Keep listening after each command", isOn: $continuousVoice)
+                            Toggle("Finish automatically when you pause speaking", isOn: $autoFinish)
+                            Toggle("Confirm every click", isOn: $confirmEveryAction)
+                            Toggle("Speak short confirmation", isOn: $speakResults)
+                            Toggle("Prepare screen text while speaking", isOn: $primeVision)
+                            if mode == .budget {
+                                Toggle("Start visual tasks with Terra", isOn: $preferDetail)
+                            }
+                            Toggle("Use Apple on-device model for unmatched controls", isOn: $apple)
+                            HStack {
+                                Toggle("Remember control mappings", isOn: $remember)
+                                Spacer()
+                                Button("Forget") { agent.workflows.clear() }.controlSize(.small)
+                            }
+                        }
+
+                        Toggle("Show activity log on hover", isOn: $showActivityLog)
+                        Text("Glider 0.6 automatically saves voice commands and session logs on this Mac.")
+                            .font(.caption).foregroundStyle(.secondary)
+
+                        HStack {
+                            Button("Play pointer demo") {
+                                dismiss()
+                                agent.runDemo()
+                            }
+                            .controlSize(.small)
+                            .disabled(agent.isOn || agent.demoRunning)
+                            if !agent.recordingPath.isEmpty {
+                                Button("Open session logs") {
+                                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: agent.recordingPath)])
+                                }
+                                .controlSize(.small)
+                            }
+                            Spacer()
+                        }
+                    }
+                    .padding(.top, 8)
+                }
+                .font(.system(size: 12.5, weight: .medium))
+
+                HStack {
+                    if hasKey {
+                        Button("Remove key", role: .destructive) {
+                            KeyStore.delete()
+                            hasKey = false
+                        }
+                    }
+                    Spacer()
+                    Button("Cancel") { dismiss() }
+                    Button("Save") {
+                        if !key.isEmpty {
+                            hasKey = KeyStore.save(key.trimmingCharacters(in: .whitespacesAndNewlines))
+                        }
+                        if agent.isOn { agent.stop() }
+                        agent.actionSpeed = speed
+                        agent.continuousVoice = continuousVoice
+                        agent.autoFinish = autoFinish
+                        agent.speakResults = speakResults
+                        agent.primeVision = primeVision
+                        agent.preferDetail = preferDetail
+                        agent.confirmEveryAction = confirmEveryAction
+                        for (name, value) in [
+                            ("continuousVoice", continuousVoice),
+                            ("autoFinish", autoFinish),
+                            ("primeVision", primeVision),
+                            ("preferDetail", preferDetail),
+                            ("speakResults", speakResults),
+                            ("confirmEveryAction", confirmEveryAction),
+                        ] {
+                            UserDefaults.standard.set(value, forKey: name)
+                        }
+                        agent.useAppleModel = apple
+                        agent.rememberWorkflows = remember
+                        UserDefaults.standard.set(apple, forKey: "useAppleModel")
+                        UserDefaults.standard.set(remember, forKey: "rememberWorkflows")
+                        if !remember { agent.workflows.clear() }
+                        agent.mode = mode
+                        agent.model = model.isEmpty ? Realtime.defaultModel : model
+                        agent.voice = voice
+                        UserDefaults.standard.set(agent.model, forKey: "model")
+                        UserDefaults.standard.set(agent.voice, forKey: "voice")
+                        if case .failed = agent.phase { agent.phase = .idle }
+                        dismiss()
+                    }
+                    .keyboardShortcut(.defaultAction)
+                }
+            }
+            .padding(18)
+        }
+        .frame(width: 440)
+        .frame(maxHeight: 520)
+        .onAppear {
+            speed = agent.actionSpeed
+            model = agent.model
+            voice = agent.voice
+            continuousVoice = agent.continuousVoice
+            autoFinish = agent.autoFinish
+            speakResults = agent.speakResults
+            primeVision = agent.primeVision
+            preferDetail = agent.preferDetail
+            confirmEveryAction = agent.confirmEveryAction
+            apple = agent.useAppleModel
+            remember = agent.rememberWorkflows
+            mode = agent.mode
+        }
+    }
+}
+
+enum Settings {
+    static func open(_ pane: String) {
+        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)")!)
+    }
+}
+
+extension Color {
+    static let accentBlue = Color(red: 0.24, green: 0.56, blue: 1.0)
+}
+
+extension ShapeStyle where Self == Color {
+    static var accentBlue: Color { Color.accentBlue }
+}

@@ -1,0 +1,98 @@
+import AppKit
+import ApplicationServices
+import CoreGraphics
+import GliderCore
+
+/// Posts mouse and keyboard events. Every event carries a marker so Glider can tell
+/// its own input apart from the person's (the person's input pauses Glider).
+final class InputExecutor {
+    static let marker: Int64 = 0x474C_4944  // "GLID"
+
+    static var hasPermission: Bool { AXIsProcessTrusted() }
+    static func requestPermission() {
+        let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
+        _ = AXIsProcessTrustedWithOptions([key: true] as CFDictionary)
+    }
+
+    private let source = CGEventSource(stateID: .combinedSessionState)
+
+    private func post(_ event: CGEvent?) {
+        guard let event else { return }
+        event.setIntegerValueField(.eventSourceUserData, value: Self.marker)
+        event.post(tap: .cghidEventTap)
+    }
+
+    func move(to p: CGPoint) {
+        post(
+            CGEvent(
+                mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: p, mouseButton: .left))
+    }
+
+    @MainActor func click(at p: CGPoint, button: AgentAction.MouseButton, count: Int, valid: () -> Bool)
+        async throws
+    {
+        guard valid() else { throw CancellationError() }
+        move(to: p)
+        try await Task.sleep(for: .milliseconds(8))
+        let (down, up, cgButton): (CGEventType, CGEventType, CGMouseButton) =
+            button == .right ? (.rightMouseDown, .rightMouseUp, .right) : (.leftMouseDown, .leftMouseUp, .left)
+        for n in 1...count {
+            let d = CGEvent(
+                mouseEventSource: source, mouseType: down, mouseCursorPosition: p, mouseButton: cgButton)
+            let u = CGEvent(
+                mouseEventSource: source, mouseType: up, mouseCursorPosition: p, mouseButton: cgButton)
+            d?.setIntegerValueField(.mouseEventClickState, value: Int64(n))
+            u?.setIntegerValueField(.mouseEventClickState, value: Int64(n))
+            guard valid(), let d, let u else { throw CancellationError() }
+            post(d)
+            try? await Task.sleep(for: .milliseconds(12))
+            post(u)  // Always release a held button, even on cancellation.
+            try Task.checkCancellation()
+            if n < count { try await Task.sleep(for: .milliseconds(45)) }
+        }
+    }
+
+    func scroll(at p: CGPoint, dx: Int, dy: Int) {
+        move(to: p)
+
+        // Wheel 1 is vertical (positive = content moves down = "scroll up"), wheel 2 horizontal.
+        post(
+            CGEvent(
+                scrollWheelEvent2Source: source, units: .line, wheelCount: 2,
+                wheel1: Int32(-dy), wheel2: Int32(-dx), wheel3: 0))
+    }
+
+    @MainActor func type(_ text: String, valid: () -> Bool) async throws {
+        // Send 1 character (or 1 surrogate pair) per keyDown/keyUp so AppKit, WebKit, and Electron/Chromium editors accept every character reliably.
+        var units = Array(text.utf16)[...]
+        while !units.isEmpty {
+            guard valid() else { throw CancellationError() }
+            let first = units[units.startIndex]
+            let size = ((0xD800...0xDBFF).contains(first) && units.count >= 2) ? 2 : 1
+            let chunk = Array(units.prefix(size))
+            units = units.dropFirst(size)
+            for isDown in [true, false] {
+                let e = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: isDown)
+                chunk.withUnsafeBufferPointer {
+                    e?.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: $0.baseAddress)
+                }
+                post(e)
+            }
+            try await Task.sleep(for: .milliseconds(3))
+        }
+    }
+
+    func press(_ combo: KeyCombo) {
+        var flags: CGEventFlags = []
+        if combo.command { flags.insert(.maskCommand) }
+        if combo.shift { flags.insert(.maskShift) }
+        if combo.option { flags.insert(.maskAlternate) }
+        if combo.control { flags.insert(.maskControl) }
+        for isDown in [true, false] {
+            let e = CGEvent(keyboardEventSource: source, virtualKey: combo.keyCode, keyDown: isDown)
+            e?.flags = flags
+            post(e)
+
+        }
+    }
+}
