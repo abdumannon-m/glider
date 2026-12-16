@@ -131,7 +131,6 @@ struct PanelView: View {
     @State private var askedAt = Date()
     @State private var replyShown = false
     @State private var replyTimer: Task<Void, Never>?
-    @State private var copiedReply = false
 
     private var isVoiceLive: Bool {
         agent.dictating || (agent.mode == .live && agent.isOn && agent.phase == .listening && agent.micOn)
@@ -216,7 +215,6 @@ struct PanelView: View {
     /// Shows the reply card ONLY for real ChatGPT-style answers and explanations — stays pinned until dismissed.
     private func presentReply(_ text: String) {
         replyTimer?.cancel()
-        copiedReply = false
         guard agent.replyIsAnswer, !text.isEmpty else { replyShown = false; return }
         replyShown = true
     }
@@ -298,8 +296,7 @@ struct PanelView: View {
         let bg = styleColor(s.backgroundHex, fallback: Color(red: 0.06, green: 0.07, blue: 0.11)).opacity(s.opacity)
         let fg = styleColor(s.textHex, fallback: .white)
         let accent = styleColor(s.accentHex, fallback: .accentBlue)
-        let chipBg = s.isLightBackground ? Color.black.opacity(0.08) : Color.white.opacity(0.12)
-        let border = s.isLightBackground ? accent.opacity(0.32) : accent.opacity(0.38)
+        let border = s.isLightBackground ? accent.opacity(0.26) : accent.opacity(0.32)
         let centered = s.alignment == "center"
         let shape = RoundedRectangle(cornerRadius: CGFloat(s.cornerRadius), style: .continuous)
         let charsPerLine = max(18.0, (s.cardWidth - 36.0) / (s.fontSize * 0.54))
@@ -313,65 +310,30 @@ struct PanelView: View {
             .foregroundStyle(fg)
             .lineSpacing(max(3, CGFloat(s.fontSize) * 0.22))
             .multilineTextAlignment(centered ? .center : .leading)
-            .textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: centered ? .center : .leading)
             .fixedSize(horizontal: false, vertical: true)
 
-        return VStack(spacing: 4) {
-            Circle().fill(bg).overlay(Circle().strokeBorder(border, lineWidth: 0.75)).frame(width: 8, height: 8)
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 8) {
-                    Label("Glider", systemImage: "sparkles")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(accent)
-                    Spacer()
-                    Button(action: {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(agent.reply, forType: .string)
-                        copiedReply = true
-                        Task {
-                            try? await Task.sleep(for: .seconds(1.5))
-                            copiedReply = false
-                        }
-                    }) {
-                        Label(copiedReply ? "Copied" : "Copy", systemImage: copiedReply ? "checkmark" : "doc.on.doc")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(fg.opacity(0.85))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(Capsule().fill(chipBg))
-                    }
-                    .buttonStyle(.plain)
-                    .help("Copy reply")
-                    Button(action: {
-                        replyTimer?.cancel()
-                        replyShown = false
-                        agent.dismissReply()
-                    }) {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(fg.opacity(0.75))
-                            .frame(width: 20, height: 20)
-                            .background(Circle().fill(chipBg))
-                    }
-                    .buttonStyle(.plain)
-                    .help("Dismiss (or say “close reply”)")
-                    .accessibilityLabel("Dismiss reply")
-                }
-                if fitsWithoutScroll {
-                    bodyText
-                } else {
-                    ScrollView { bodyText }
-                        .frame(height: CGFloat(s.cardMaxHeight))
-                }
+        return Group {
+            if fitsWithoutScroll {
+                bodyText
+            } else {
+                ScrollView { bodyText }
+                    .frame(height: CGFloat(s.cardMaxHeight))
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 13)
-            .frame(width: CGFloat(s.cardWidth), alignment: .leading)
-            .background(shape.fill(bg))
-            .overlay(shape.strokeBorder(border, lineWidth: 1.1))
-            .shadow(color: .black.opacity(s.isLightBackground ? 0.16 : 0.30), radius: 16, y: 6)
         }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 13)
+        .frame(width: CGFloat(s.cardWidth), alignment: centered ? .center : .leading)
+        .background(shape.fill(bg))
+        .overlay(shape.strokeBorder(border, lineWidth: 1.0))
+        .shadow(color: .black.opacity(s.isLightBackground ? 0.16 : 0.28), radius: 14, y: 6)
+        .contentShape(shape)
+        .onTapGesture {
+            replyTimer?.cancel()
+            replyShown = false
+            agent.dismissReply()
+        }
+        .help("Click or say “close reply” to dismiss")
         .accessibilityLabel("Glider says: \(agent.reply)")
     }
 
