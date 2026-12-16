@@ -2,6 +2,10 @@
 
 Glider is a voice-first Mac assistant. Click the floating Glider logo (or press Control–Option–Space) to start or stop talking. Hover over the logo to expand live status, voice bars, spoken words, Finish, and Settings. Press Escape twice to stop it.
 
+- **Persistent reply card**: Informative answers stay pinned below Glider while you keep speaking, with a scrollable body, one-click Copy, and explicit Dismiss (`×`).
+- **Real-time streaming & always-listening queue**: Long multi-action commands (e.g. “Open Safari, open YouTube, and search for SpaceX”) begin executing safe leading steps while you are still speaking, and follow-up commands spoken while Glider is thinking or working are heard and queued automatically.
+- **Multilingual & Skydive-style assistant**: Supports English, Russian, and Auto (All) multilingual speech (`gpt-4o-mini-transcribe`), automatic multilingual screen OCR, short-term multi-turn conversation memory, hardware media & volume keys, one-shot YouTube auto-play, visible page reading & direct Q&A, natural spoken voice replies (`gpt-4o-mini-tts`), and optional “Hey Glider” wake-word mode.
+
 **Glider automatically saves voice commands and session logs on this Mac. Fast mode can send messages without confirmation.** Both behaviors are intentional. Use Settings to change the action speed or open the logs.
 
 ## Session recording
@@ -28,7 +32,10 @@ Use Finish for manual dictation. Turn off “Keep listening after each command�
 
 ## Commands to try
 
-- “Split the screen with Claude and Gemini.” Gemini means Antigravity on this Mac. Explicit sides and pairs of known app names without “and” also work. “Cloud” can mean Claude in a two-app split. “Swap sides” reverses the two windows.
+- “Split the screen with Claude and Gemini.” Gemini means Antigravity on this Mac. Explicit sides, “Half screen Telegram, half screen Claude”, Russian “Раздели экран Телеграм и Клод”, and pairs of known app names without “and” also work. “Swap sides” reverses the two windows.
+- “Open Safari, open YouTube, and search for SpaceX” — starts opening Safari and YouTube while you are still finishing the sentence.
+- “Play music from A Star Is Born”, “Включи музыку из фильма A Star Is Born”, “Pause it”, “Turn up the volume”, “Mute”, “Next song”.
+- “Summarize this page”, “Who is the CEO of Apple?” — answers stay pinned in the reply card until dismissed, and can be read aloud with natural voice in Settings.
 - “Switch to Telegram”, “Switch to tab Roadmap”, “Find in page pricing”, “Search Mail for invoices”, “Search files for roadmap”, “Reveal result 2”.
 - “List controls”, “Point at control 2”, “Click control 2”. Numbered targets expire when their window changes.
 - “Enable preview mode then focus Project field”. Chains support up to five distinct targets. Completed steps remain in place if a later step stops.

@@ -25,12 +25,18 @@ public enum NaturalIntent: Equatable, Sendable {
 
     case openApp(String, preferScreen: Bool = false)
     case openURL(URL, label: String, inCurrentTab: Bool = false)
+    case playYouTube(query: String)
     case switchTab(String)
     case browserNav(BrowserNav)
+    case media(MediaKey)
     case scroll(dy: Int)
     case editKey(EditKey)
     case windowLayout(WindowLayout)
     case greeting
+
+    public enum MediaKey: String, Equatable, Sendable {
+        case playPause, nextTrack, previousTrack, volumeUp, volumeDown, mute
+    }
 
     public enum WindowLayout: Equatable, Sendable {
         case tile(TileRegion, app: String?)
@@ -54,7 +60,12 @@ public enum NaturalIntent: Equatable, Sendable {
     private static let appAliases: [String: String] = [
         "chrome": "Google Chrome",
         "google chrome": "Google Chrome",
+        "хром": "Google Chrome",
+        "гугл хром": "Google Chrome",
+        "browser": "Browser",
+        "браузер": "Browser",
         "safari": "Safari",
+        "сафари": "Safari",
         "firefox": "Firefox",
         "brave": "Brave Browser",
         "edge": "Microsoft Edge",
@@ -62,11 +73,15 @@ public enum NaturalIntent: Equatable, Sendable {
         "finder": "Finder",
         "mail": "Mail",
         "apple mail": "Mail",
+        "почта": "Mail",
+        "почту": "Mail",
         "messages": "Messages",
         "imessage": "Messages",
         "notes": "Notes",
         "apple notes": "Notes",
+        "заметки": "Notes",
         "calendar": "Calendar",
+        "календарь": "Calendar",
         "reminders": "Reminders",
         "contacts": "Contacts",
         "photos": "Photos",
@@ -76,8 +91,13 @@ public enum NaturalIntent: Equatable, Sendable {
         "slack": "Slack",
         "discord": "Discord",
         "telegram": "Telegram",
+        "телеграм": "Telegram",
+        "телеграмм": "Telegram",
         "whatsapp": "WhatsApp",
+        "вотсап": "WhatsApp",
+        "ватсап": "WhatsApp",
         "zoom": "zoom.us",
+        "зум": "zoom.us",
         "notion": "Notion",
         "obsidian": "Obsidian",
         "figma": "Figma",
@@ -85,9 +105,11 @@ public enum NaturalIntent: Equatable, Sendable {
         "chatgpt": "ChatGPT",
         "codex": "Codex",
         "claude": "Claude",
+        "клод": "Claude",
         "claude code": "Claude",
         "antigravity": "Antigravity",
         "gemini": "Antigravity",
+        "джемини": "Antigravity",
         "anti gravity": "Antigravity",
         "aibo": "Aibo",
         "cursor": "Cursor",
@@ -100,6 +122,7 @@ public enum NaturalIntent: Equatable, Sendable {
         "postman": "Postman",
         "xcode": "Xcode",
         "terminal": "Terminal",
+        "терминал": "Terminal",
         "iterm": "iTerm",
         "vscode": "Visual Studio Code",
         "vs code": "Visual Studio Code",
@@ -114,18 +137,22 @@ public enum NaturalIntent: Equatable, Sendable {
         "keynote": "Keynote",
         "preview": "Preview",
         "calculator": "Calculator",
+        "калькулятор": "Calculator",
         "textedit": "TextEdit",
         "settings": "System Settings",
         "system settings": "System Settings",
         "system preferences": "System Settings",
+        "настройки": "System Settings",
         "activity monitor": "Activity Monitor",
         "app store": "App Store",
     ]
 
     private static let siteAliases: [String: (String, String)] = [
         "youtube": ("https://www.youtube.com", "YouTube"),
+        "ютуб": ("https://www.youtube.com", "YouTube"),
         "gmail": ("https://mail.google.com/mail/#inbox", "Gmail"),
         "google": ("https://www.google.com", "Google"),
+        "гугл": ("https://www.google.com", "Google"),
         "google docs": ("https://docs.google.com/document/", "Google Docs"),
         "docs": ("https://docs.google.com/document/", "Google Docs"),
         "google sheets": ("https://docs.google.com/spreadsheets/", "Google Sheets"),
@@ -167,52 +194,107 @@ public enum NaturalIntent: Equatable, Sendable {
         // Never hijack multi-step conversational requests ("open chrome and find ...", "go to youtube then play ...").
         if lower.contains(" and ") || lower.contains(" then ") { return nil }
 
-        // Direct everyday navigation & scroll & edit gestures
+        // Direct everyday navigation, media, volume, scroll, and edit gestures (English + Russian)
         switch bare {
         case "hello", "hello hello", "hi", "hi there", "hey", "hey there", "test", "testing", "test test",
-            "mic check", "testing 1 2 3", "can you hear me", "do you hear me", "hear me":
+            "mic check", "testing 1 2 3", "can you hear me", "do you hear me", "hear me",
+            "привет", "ты меня слышишь":
             self = .greeting; return
-        case "new tab", "open a new tab", "open new tab":
+        case "pause", "pause it", "pause music", "pause the music", "pause video", "pause the video",
+            "put on pause", "put it on pause", "play", "resume", "resume music", "resume video",
+            "play pause", "unpause", "пауза", "поставь на паузу", "на паузу", "продолжи музыку", "продолжи видео":
+            self = .media(.playPause); return
+        case "next song", "next track", "skip song", "skip track", "следующий трек", "следующая песня":
+            self = .media(.nextTrack); return
+        case "previous song", "previous track", "last song", "предыдущий трек", "предыдущая песня":
+            self = .media(.previousTrack); return
+        case "volume up", "turn up volume", "turn up the volume", "turn it up", "louder", "increase volume",
+            "make it louder", "громче", "сделай громче", "прибавь звук":
+            self = .media(.volumeUp); return
+        case "volume down", "turn down volume", "turn down the volume", "turn it down", "quieter", "softer",
+            "make it quieter", "make it softer", "decrease volume", "lower volume", "lower the volume",
+            "тише", "сделай тише", "убавь звук":
+            self = .media(.volumeDown); return
+        case "mute", "mute volume", "mute sound", "mute audio", "unmute sound", "unmute audio",
+            "выключи звук", "без звука":
+            self = .media(.mute); return
+        case "new tab", "open a new tab", "open new tab", "новая вкладка", "открой новую вкладку":
             self = .browserNav(.newTab); return
-        case "close tab", "close this tab", "close the tab":
+        case "close tab", "close this tab", "close the tab", "закрой вкладку", "закрой эту вкладку":
             self = .browserNav(.closeTab); return
         case "reopen tab", "reopen closed tab", "reopen last tab", "reopen the last tab", "restore tab":
             self = .browserNav(.reopenTab); return
-        case "next tab", "switch to next tab":
+        case "next tab", "switch to next tab", "следующая вкладка":
             self = .browserNav(.nextTab); return
-        case "previous tab", "last tab", "prev tab", "switch to previous tab":
+        case "previous tab", "last tab", "prev tab", "switch to previous tab", "предыдущая вкладка":
             self = .browserNav(.previousTab); return
-        case "go back", "back", "previous page", "go back to previous page", "go back to the previous page":
+        case "go back", "back", "previous page", "go back to previous page", "go back to the previous page",
+            "назад", "вернись назад":
             self = .browserNav(.back); return
-        case "go forward", "forward", "next page":
+        case "go forward", "forward", "next page", "вперед", "вперёд":
             self = .browserNav(.forward); return
-        case "refresh", "reload", "refresh page", "reload page", "refresh the page", "reload the page":
+        case "refresh", "reload", "refresh page", "reload page", "refresh the page", "reload the page",
+            "обнови", "обнови страницу":
             self = .browserNav(.reload); return
         case "address bar", "focus address bar", "url bar", "go to address bar":
             self = .browserNav(.addressBar); return
-        case "zoom in", "zoom in a bit":
+        case "zoom in", "zoom in a bit", "приблизь":
             self = .browserNav(.zoomIn); return
-        case "zoom out", "zoom out a bit":
+        case "zoom out", "zoom out a bit", "отдали":
             self = .browserNav(.zoomOut); return
         case "reset zoom", "actual size":
             self = .browserNav(.resetZoom); return
-        case "scroll down", "page down", "scroll down a bit", "scroll down more":
+        case "scroll down", "page down", "scroll down a bit", "scroll down more", "прокрути вниз", "листай вниз":
             self = .scroll(dy: 6); return
-        case "scroll up", "page up", "scroll up a bit", "scroll up more":
+        case "scroll up", "page up", "scroll up a bit", "scroll up more", "прокрути вверх", "листай вверх":
             self = .scroll(dy: -6); return
         case "scroll to bottom", "scroll all the way down", "go to bottom":
             self = .scroll(dy: 20); return
         case "scroll to top", "scroll all the way up", "go to top":
             self = .scroll(dy: -20); return
-        case "copy", "copy that", "copy this":
+        case "copy", "copy that", "copy this", "скопируй":
             self = .editKey(.copy); return
-        case "paste", "paste it", "paste that", "paste here":
+        case "paste", "paste it", "paste that", "paste here", "вставь":
             self = .editKey(.paste); return
-        case "undo", "undo that":
+        case "undo", "undo that", "отмени":
             self = .editKey(.undo); return
-        case "select all":
+        case "select all", "выдели все", "выдели всё":
             self = .editKey(.selectAll); return
         default: break
+        }
+
+        // One-shot YouTube music / song auto-play:
+        // "play music from A Star Is Born", "play lo-fi beats on YouTube", "включи музыку из фильма A Star Is Born"
+        let playMusicPrefixes = [
+            "play music from ", "play song ", "play the song ", "play track ",
+            "включи мне музыку из ", "включи музыку из ", "включи мне музыку ", "включи музыку ",
+            "включи песню ",
+        ]
+        for p in playMusicPrefixes where bare.hasPrefix(p) {
+            var q = String(stripped.dropFirst(p.count)).trimmingCharacters(in: CharacterSet(charactersIn: ".?! "))
+            for lead in ["the movie ", "movie ", "the film ", "film ", "кинофильма ", "фильма "] where q.lowercased().hasPrefix(lead) {
+                q = String(q.dropFirst(lead.count)).trimmingCharacters(in: CharacterSet(charactersIn: " \"'«»"))
+                break
+            }
+            q = q.trimmingCharacters(in: CharacterSet(charactersIn: " \"'«»"))
+            if !q.isEmpty && q.count <= 140 {
+                self = .playYouTube(query: q)
+                return
+            }
+        }
+        if (bare.hasPrefix("play ") || bare.hasPrefix("включи "))
+            && (bare.hasSuffix(" on youtube") || bare.hasSuffix(" на ютубе") || bare.hasSuffix(" на youtube"))
+        {
+            let leadLen = bare.hasPrefix("play ") ? 5 : 7
+            var q = String(stripped.dropFirst(leadLen)).trimmingCharacters(in: CharacterSet(charactersIn: ".?! "))
+            for suf in [" on youtube", " на ютубе", " на youtube"] where q.lowercased().hasSuffix(suf) {
+                q = String(q.dropLast(suf.count)).trimmingCharacters(in: .whitespaces)
+                break
+            }
+            if !q.isEmpty && q.count <= 140 {
+                self = .playYouTube(query: q)
+                return
+            }
         }
 
         // "go back to the previous YouTube page" / "back to previous page"
@@ -266,8 +348,11 @@ public enum NaturalIntent: Equatable, Sendable {
             return
         }
 
-        // Open / go to app or site: "open Chrome", "go to youtube.com", "switch to Slack", "open YouTube in the tab"
-        for prefix in ["open ", "go to ", "goto ", "switch to ", "switch back to ", "go back to ", "start ", "show "] where lower.hasPrefix(prefix) {
+        // Open / go to app or site: "open Chrome", "go to youtube.com", "switch to Slack", "open YouTube in the tab", "открой браузер"
+        for prefix in [
+            "open ", "go to ", "goto ", "switch to ", "switch back to ", "go back to ", "start ", "show ",
+            "открой ", "переключись на ", "переключи на ", "зайди в ", "зайди на ",
+        ] where lower.hasPrefix(prefix) {
             var target = String(stripped.dropFirst(prefix.count))
                 .trimmingCharacters(in: CharacterSet(charactersIn: ".?! "))
             var inCurrentTab = false
@@ -292,7 +377,7 @@ public enum NaturalIntent: Equatable, Sendable {
             }
             // Known app aliases first when the user says "open/switch to/start/show" (unless they asked for a browser tab)
             if !inCurrentTab, prefix != "go to " && prefix != "goto ", let app = Self.appAliases[key] {
-                let preferScreen = !explicitApp && (hadLeadingThe || Self.uiAmbiguousApps.contains(app))
+                let preferScreen = app != "Browser" && !explicitApp && (hadLeadingThe || Self.uiAmbiguousApps.contains(app))
                 self = .openApp(app, preferScreen: preferScreen)
                 return
             }
@@ -368,7 +453,7 @@ public enum NaturalIntent: Equatable, Sendable {
             "click", "type", "write", "search", "find", "send", "scroll", "delete", "close",
             "left", "right", "top", "bottom", "half", "split", "view", "screen", "side",
             "file", "folder", "bill", "them", "both", "all",
-            "with", "and", "to", "for", "of", "in", "on", "at", "the", "a", "an", "my",
+            "with", "and", "then", "потом", "затем", "и", "to", "for", "of", "in", "on", "at", "the", "a", "an", "my",
         ]
         if words.contains(where: { forbidden.contains($0) }) { return (false, nil) }
         return (true, s)
@@ -485,6 +570,8 @@ public enum NaturalIntent: Equatable, Sendable {
         }
         if trimmed.lowercased().hasPrefix("split the screen") {
             trimmed = "split screen" + trimmed.dropFirst("split the screen".count)
+        } else if trimmed.lowercased().hasPrefix("раздели экран") {
+            trimmed = "split screen" + trimmed.dropFirst("раздели экран".count)
         }
         let low = trimmed.lowercased()
         guard !low.isEmpty, !low.contains(" then ") else { return nil }
@@ -588,7 +675,10 @@ public enum NaturalIntent: Equatable, Sendable {
                 break
             }
             if let pair = spokenPair(rest) { return pair }
-            if let sep = rest.lowercased().range(of: " and ") ?? rest.lowercased().range(of: " with ") {
+            if let sep = rest.lowercased().range(of: " and ")
+                ?? rest.lowercased().range(of: " with ")
+                ?? rest.lowercased().range(of: " и ")
+            {
                 let firstPart = String(rest[..<sep.lowerBound])
                 let secondPart = String(rest[sep.upperBound...])
                 if !secondPart.lowercased().contains(" and ") {

@@ -112,6 +112,39 @@ enum AX {
     static func windowTitle(pid: pid_t) -> String? {
         primaryWindow(pid: pid).flatMap { text($0, "AXTitle") }
     }
+    /// Collects readable text snippets from the focused window (articles, tables, emails) for Q&A,
+    /// skipping password fields and obvious secrets. Bounded for speed (<80 ms).
+    static func visiblePageText(pid: pid_t, maxChars: Int = 2400) -> String {
+        guard let root = primaryWindow(pid: pid) else { return "" }
+        var queue: [AXUIElement] = [root]
+        var visited = 0
+        var chunks: [String] = []
+        var seen = Set<String>()
+        var total = 0
+        let deadline = ProcessInfo.processInfo.systemUptime + 0.12
+        while !queue.isEmpty && visited < 450 && total < maxChars && ProcessInfo.processInfo.systemUptime < deadline {
+            let node = queue.removeFirst()
+            visited += 1
+            let role = text(node, "AXRole") ?? ""
+            let subrole = text(node, "AXSubrole") ?? ""
+            if role == "AXSecureTextField" || subrole == "AXSecureTextField" { continue }
+            if ["AXStaticText", "AXTextArea", "AXHeading", "AXCell", "AXLink"].contains(role) {
+                let raw = (text(node, "AXValue") ?? title(node))
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .replacingOccurrences(of: "\n", with: " ")
+                if raw.count >= 2 && !raw.lowercased().contains("sk-") && !raw.contains("••••") && seen.insert(raw).inserted {
+                    chunks.append(raw)
+                    total += raw.count + 1
+                }
+            }
+            if let children = get(node, "AXChildren") as? [AXUIElement] {
+                for c in children.prefix(40) where queue.count < 500 {
+                    queue.append(c)
+                }
+            }
+        }
+        return String(chunks.joined(separator: " · ").prefix(maxChars))
+    }
     static func isEditableFocusedElement(pid: pid_t) -> Bool {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.15)

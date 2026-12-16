@@ -28,10 +28,20 @@ extension Agent {
     func natural(_ intent: NaturalIntent, _ focus: Focus?, _ token: UInt64) async throws -> String {
         try check(token)
         switch intent {
-        case .openApp(let name, _):
+        case .openApp(let requestedName, _):
             let apps = NSWorkspace.shared.runningApplications.filter {
                 $0.activationPolicy == .regular && !$0.isTerminated
             }
+            // "open browser" / "открой браузер" activates whichever browser is already running, or Safari.
+            let name: String = {
+                guard requestedName == "Browser" else { return requestedName }
+                if let runningBrowser = apps.first(where: { Self.browserIDs.contains($0.bundleIdentifier ?? "") }),
+                    let loc = runningBrowser.localizedName, !loc.isEmpty
+                {
+                    return loc
+                }
+                return "Safari"
+            }()
             if let i = DirectIntent.exact(name, in: apps.map { $0.localizedName ?? "" }) {
                 let app = apps[i]
                 if app.isActive { return "\(name) is already open." }
@@ -208,6 +218,45 @@ extension Agent {
             times.mark(.dispatch)
             InputExecutor().press(try KeyCombo.parse(combo))
             return "Sent \(combo). Check the result."
+
+        case .media(let key):
+            guard permissions.control else { return "Allow Accessibility for media controls." }
+            phase = .acting
+            times.mark(.dispatch)
+            InputExecutor().pressMediaKey(key)
+            recorder.recordRoute("exec", detail: "Media · \(key.rawValue)")
+            times.mark(.verified)
+            completed += 1
+            switch key {
+            case .playPause: return "Toggled play/pause."
+            case .nextTrack: return "Skipped to the next track."
+            case .previousTrack: return "Went to the previous track."
+            case .volumeUp: return "Turned volume up."
+            case .volumeDown: return "Turned volume down."
+            case .mute: return "Toggled mute."
+            }
+
+        case .playYouTube(let query):
+            guard let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+                let url = URL(string: "https://www.youtube.com/results?search_query=" + encoded)
+            else { return "Couldn’t build YouTube search for \(query)." }
+            let inYouTube = (focus.flatMap { AX.windowTitle(pid: $0.pid) } ?? "").lowercased().contains("youtube")
+            _ = try await natural(.openURL(url, label: "YouTube: \(query)", inCurrentTab: inYouTube), focus, token)
+            try check(token)
+            // Wait briefly for YouTube search results to render, then auto-click the top matching video.
+            try await Task.sleep(for: .milliseconds(1350))
+            try check(token)
+            let newFocus = Focus()
+            if permissions.screen, let key = KeyStore.load(), !key.isEmpty, mode == .budget {
+                screenSnapshot = nil
+                if let snap = try? await currentScreenSnapshot(focus: newFocus, axSeed: [], token: token),
+                    let reply = try await screenMapLoop(
+                        key, "Click and play the top video matching \(query)", snap, newFocus, token)
+                {
+                    return reply
+                }
+            }
+            return "Opened YouTube search for “\(query)”."
 
         case .windowLayout(let layout):
             return try await applyWindowLayout(layout, focus: focus, token: token)

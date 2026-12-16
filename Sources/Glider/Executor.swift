@@ -109,4 +109,37 @@ final class InputExecutor {
 
         }
     }
+
+    /// Posts native macOS hardware media/volume control keys (NX_KEYTYPE_*).
+    func pressMediaKey(_ key: NaturalIntent.MediaKey) {
+        let code: Int
+        let repeats: Int
+        switch key {
+        case .volumeUp: (code, repeats) = (0, 2)
+        case .volumeDown: (code, repeats) = (1, 2)
+        case .mute: (code, repeats) = (7, 1)
+        case .playPause: (code, repeats) = (16, 1)
+        case .nextTrack: (code, repeats) = (17, 1)
+        case .previousTrack: (code, repeats) = (18, 1)
+        }
+        for _ in 0..<repeats {
+            for state in [0xA, 0xB] {
+                let data1 = (code << 16) | (state << 8)
+                let flags = NSEvent.ModifierFlags(rawValue: UInt(state << 8))
+                if let ev = NSEvent.otherEvent(
+                    with: .systemDefined,
+                    location: .zero,
+                    modifierFlags: flags,
+                    timestamp: 0,
+                    windowNumber: 0,
+                    context: nil,
+                    subtype: 8,
+                    data1: data1,
+                    data2: -1)
+                {
+                    post(ev.cgEvent)
+                }
+            }
+        }
+    }
 }

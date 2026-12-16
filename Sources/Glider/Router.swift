@@ -187,18 +187,41 @@ enum Router {
             [
                 "type": "function",
                 "name": "arrange_windows",
-                "description": "Arrange macOS windows directly (split view side-by-side, snap left/right/top/bottom, maximize, center, or swap sides).",
+                "description": "Arrange macOS windows directly (split view side-by-side, snap left/right/top/bottom, maximize, center, minimize, or swap sides).",
                 "parameters": [
                     "type": "object",
                     "properties": [
-                        "layout": ["type": "string", "enum": ["split", "left", "right", "top", "bottom", "maximize", "center", "swap"]],
+                        "layout": ["type": "string", "enum": ["split", "left", "right", "top", "bottom", "maximize", "center", "swap", "minimize"]],
                         "left_app": ["type": "string", "description": "Optional app for the left half when layout=split."],
                         "right_app": ["type": "string", "description": "Optional app for the right half when layout=split."],
-                        "app": ["type": "string", "description": "Optional app to tile/maximize/center when layout is not split/swap."],
+                        "app": ["type": "string", "description": "Optional app to tile/maximize/center/minimize when layout is not split/swap."],
                         "done": ["type": "boolean"],
                         "intent": ["type": "string"],
                     ],
                     "required": ["layout"],
+                ],
+            ],
+            [
+                "type": "function",
+                "name": "read_page",
+                "description": "Read full visible text from the active browser/app window (articles, tables, emails, docs) to answer a user's question or summarize content.",
+                "parameters": [
+                    "type": "object",
+                    "properties": [
+                        "reason": ["type": "string"],
+                    ],
+                ],
+            ],
+            [
+                "type": "function",
+                "name": "answer_user",
+                "description": "Display (and optionally speak) a clear, direct answer to the user's question and finish the turn.",
+                "parameters": [
+                    "type": "object",
+                    "properties": [
+                        "answer": ["type": "string", "description": "Clear, helpful answer in the same language the user spoke."],
+                    ],
+                    "required": ["answer"],
                 ],
             ],
         ]
@@ -207,14 +230,17 @@ enum Router {
     /// Ultra-fast text-only screen grounding (~250–500 ms, zero image tokens).
     static func screenMap(
         _ key: String, command: String, appBundle: String?, openApps: [String] = [],
+        recentTurns: [String] = [], pageText: String? = nil,
         elements: [ScreenElement], history: [String],
         batch: Bool, fullAccess: Bool = false
     ) async throws -> ModelReply {
         let appsLine = openApps.isEmpty ? "" : "\nOpen apps: \(openApps.joined(separator: ", "))"
+        let recentBlock = recentTurns.isEmpty ? "" : "\nRecent conversation:\n" + recentTurns.joined(separator: "\n")
+        let pageBlock = (pageText?.isEmpty == false) ? "\nReadable window text:\n\(pageText!)" : ""
         let prompt = """
-            App: \(appBundle ?? "Desktop")\(appsLine)
+            App: \(appBundle ?? "Desktop")\(appsLine)\(recentBlock)
             Command: \(command)
-            Previous steps: \(history.isEmpty ? "none" : history.joined(separator: " -> "))
+            Previous steps: \(history.isEmpty ? "none" : history.joined(separator: " -> "))\(pageBlock)
             Visible screen elements:
             \(ScreenMap.serialize(elements))
             """
@@ -222,8 +248,10 @@ enum Router {
             ? "Only set needs_confirmation=true before permanently deleting/erasing data or making a payment/purchase. For normal clicks, typing, and sending messages the user explicitly requested, set needs_confirmation=false."
             : "Before sending, posting, deleting, buying, paying, submitting, or sharing, set needs_confirmation=true."
         let instructions = """
-            You are Glider, an instant, precise Mac assistant. You receive visible UI elements (`ID: label [role @x,y]`) plus native Mac tools (`open_app`, `open_url`, `arrange_windows`).
-            - WHEN TO USE NATIVE TOOLS: Use `open_app` ONLY when the user explicitly asks to switch to or launch a DIFFERENT Mac app — NEVER call `open_app` for the app that is ALREADY active! Use `open_url` ONLY when the user asks to navigate to a website/URL — NEVER call `open_url` when the user is asking to click or play a video/link on the current page. Use `arrange_windows` for split view, snapping, or maximizing. On this Mac, "Gemini" means "Antigravity".
+            You are Glider, an instant, multilingual Mac voice assistant. You receive visible UI elements (`ID: label [role @x,y]`), recent conversation context, plus native Mac tools (`open_app`, `open_url`, `arrange_windows`, `read_page`, `answer_user`).
+            - MULTI-TURN CONTEXT & MULTILINGUAL: Use `Recent conversation` to resolve follow-ups ("continue in French", "write to him", "and how many seasons?", "pause it"). Understand commands in any language (English, Russian, Kazakh, French, Arabic, etc.) and translate/compose directly into the requested language inside `type_text`!
+            - ANSWERING QUESTIONS: If the user asks a question ("how many episodes...", "what does this email say?", "summarize this page"), answer directly via `answer_user` if visible or already known, OR navigate/search and call `read_page` first if you need to read the page text! Always reply in the user's language.
+            - WHEN TO USE NATIVE TOOLS: Use `open_app` ONLY when the user explicitly asks to switch to or launch a DIFFERENT Mac app — NEVER call `open_app` for the app that is ALREADY active! Use `open_url` ONLY when the user asks to navigate to a website/URL (or search Google/Wikipedia for a fact lookup) — NEVER call `open_url` when the user is asking to click or play a video/link on the current page. Use `arrange_windows` for split view, snapping, or maximizing. On this Mac, "Gemini" means "Antigravity".
             - VISUAL DESCRIPTIONS -> NEED_SCREENSHOT: You only see text labels here, NOT images or thumbnails! If the user describes something visually (e.g. "the green car", "black car", "red icon", "second video in the middle", "third video", "that thumbnail") and the matching label is NOT obvious from text alone, output ONLY `NEED_SCREENSHOT` with NO tool calls so Glider inspects the actual screenshot!
             - NEVER ECHO COMMANDS: NEVER type the user's command or instructions into a chat/text box unless the user explicitly asked to type or send that specific text!
             - CRITICAL ACCURACY RULE: ONLY click an item if its label clearly matches what the user asked for. NEVER guess a different chat, file, folder, or tab. NEVER click "New conversation" or "New chat" unless explicitly requested. On YouTube/video pages, NEVER click "Go to channel ..." or a channel avatar when the user asks to open or play a video — click the video title instead!
@@ -231,7 +259,7 @@ enum Router {
             - BATCHING FOR TYPING & DRAFTING: Whenever the user asks to type, write, draft (e.g. an email, poem, message, reply, or search query):
               * If the target input box is NOT already clicked in `Previous steps`, emit `click_element` on the input box (done=false) AND `type_text` with the full requested text (done=false if sending/searching, else done=true) in the SAME response!
               * If `Previous steps` ALREADY clicked the input box, do NOT click it again — emit `type_text` directly!
-              * When asked to compose content (e.g. "write a small poem", "write an email about X"), generate the full actual text directly inside `type_text`!
+              * When asked to compose or translate content (e.g. "write a small poem", "write in English", "continue in French"), generate the full actual text directly inside `type_text`!
             - NEVER click the same label or coordinates that are already listed in `Previous steps`. If the requested section was already clicked in `Previous steps`, move on to the next remaining step or reply briefly with NO tool calls.
             - If the requested item or text box is NOT clearly present in the visible list and cannot be solved with native tools, output ONLY `NEED_SCREENSHOT` with NO tool calls.
             - \(confirmRule)
@@ -244,7 +272,7 @@ enum Router {
             tools: screenMapTools(),
             maxTokens: 900,
             parallelTools: batch,
-            promptCacheKey: "glider-screenmap-v3-\(fullAccess ? "fast" : "safe")")
+            promptCacheKey: "glider-screenmap-v4-\(fullAccess ? "fast" : "safe")")
     }
 
     static func vision(
@@ -280,5 +308,53 @@ enum Router {
             tools: Tools.definitions(imageWidth: m.imageWidth, imageHeight: m.imageHeight),
             maxTokens: 800,
             parallelTools: batch)
+    }
+
+    /// Multilingual speech transcription (auto-detects Russian, English, Kazakh, French, Arabic, and mixed speech).
+    static func transcribe(key: String, wavData: Data, promptHint: String? = nil) async throws -> String {
+        let boundary = "GliderBoundary-\(UUID().uuidString)"
+        var req = URLRequest(url: URL(string: "https://api.openai.com/v1/audio/transcriptions")!, timeoutInterval: 15)
+        req.httpMethod = "POST"
+        req.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
+        req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        var body = Data()
+        func addField(_ name: String, _ value: String) {
+            body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n".utf8))
+        }
+        addField("model", "gpt-4o-mini-transcribe")
+        if let promptHint, !promptHint.isEmpty { addField("prompt", promptHint) }
+        body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"speech.wav\"\r\nContent-Type: audio/wav\r\n\r\n".utf8))
+        body.append(wavData)
+        body.append(Data("\r\n--\(boundary)--\r\n".utf8))
+        req.httpBody = body
+        let (data, resp) = try await session.data(for: req)
+        guard let http = resp as? HTTPURLResponse, http.statusCode == 200,
+            let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+            let text = json["text"] as? String
+        else {
+            throw Failure("Transcription failed (\((resp as? HTTPURLResponse)?.statusCode ?? 0)).")
+        }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Natural spoken reply audio via OpenAI TTS (returns MP3 bytes playable directly by AVAudioPlayer).
+    static func synthesizeSpeech(key: String, text: String, voice: String) async throws -> Data {
+        var req = URLRequest(url: URL(string: "https://api.openai.com/v1/audio/speech")!, timeoutInterval: 15)
+        req.httpMethod = "POST"
+        req.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let cleanVoice = voice.isEmpty ? "marin" : voice
+        let body: [String: Any] = [
+            "model": "gpt-4o-mini-tts",
+            "voice": cleanVoice,
+            "input": String(text.prefix(600)),
+            "response_format": "mp3",
+        ]
+        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let (data, resp) = try await session.data(for: req)
+        guard let http = resp as? HTTPURLResponse, http.statusCode == 200, !data.isEmpty else {
+            throw Failure("TTS failed (\((resp as? HTTPURLResponse)?.statusCode ?? 0)).")
+        }
+        return data
     }
 }

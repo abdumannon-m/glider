@@ -38,11 +38,20 @@ final class Agent: ObservableObject {
     }
 
     @Published var phase: Phase = .idle
-    @Published var said = ""  // what Glider is saying right now
-    @Published var reply = ""  // Glider's answer to the last request; the panel shows it as a speech bubble
+    @Published var said = ""  // live transcript / current status
+    @Published var reply = ""  // Glider's persistent answer/reply shown in the reply bubble
+    @Published var replyIsAnswer = false  // true for informative answers so the bubble stays visible until dismissed
+    @Published var replyID = 0
+    @Published var queuedCount = 0  // number of follow-up voice commands queued while Glider is working
     @Published var activity: [String] = []  // last few actions
     @Published var micOn = UserDefaults.standard.object(forKey: "micOn") as? Bool ?? true {
         didSet { UserDefaults.standard.set(micOn, forKey: "micOn") }
+    }
+    @Published var speechLanguage = SpeechLanguage(rawValue: UserDefaults.standard.string(forKey: "speechLanguage") ?? "") ?? .english {
+        didSet { UserDefaults.standard.set(speechLanguage.rawValue, forKey: "speechLanguage") }
+    }
+    @Published var wakeWordRequired = UserDefaults.standard.bool(forKey: "wakeWordRequired") {
+        didSet { UserDefaults.standard.set(wakeWordRequired, forKey: "wakeWordRequired") }
     }
     @Published var pending: Pending?
     @Published var permissions = Permissions.current()
@@ -64,7 +73,7 @@ final class Agent: ObservableObject {
     @Published var recordingPath = ""
     @Published var micLevel: Float = 0
     @Published var inputMutedDevice: String?
-    private struct ScreenSnapshot {
+    struct ScreenSnapshot {
         let capturedAt: TimeInterval
         let origin: Focus?
         let frame: Frame
@@ -89,14 +98,35 @@ final class Agent: ObservableObject {
             return !FrameGate.differs(fingerprint, freshFP, pixelThreshold: 8, fraction: 0.004)
         }
     }
+    private struct TurnRecord {
+        let at: TimeInterval
+        let app: String
+        let command: String
+        let summary: String
+    }
+    private struct QueuedCommand {
+        let text: String
+        let spokenAt: TimeInterval?
+        let fromDictation: Bool
+    }
     let recorder = SessionRecorder()
     private var resumeDictation: Task<Void, Never>?
     private var warmScreenTask: Task<Void, Never>?
-    private var screenSnapshot: ScreenSnapshot?
+    var screenSnapshot: ScreenSnapshot?
     private var ignoreTakeoverUntil: TimeInterval = 0
     private var currentCommandText = ""
     private var currentCommandSteps: [String] = []
     private var lastCommandContext: (command: String, at: TimeInterval, steps: [String])?
+    private var recentTurns: [TurnRecord] = []
+    private var commandQueue: [QueuedCommand] = []
+    private var isExecutingCommand = false
+    private var lastTurnWasAnswer = false
+    private var clauseSplitter = StreamingClauseSplitter()
+    private var dictationJob: Task<Void, Never>?
+    private var dictationToken = UUID()
+    private var wakeFollowUpUntil: TimeInterval = 0
+    private var ttsPlayer: AVAudioPlayer?
+    private var ttsTask: Task<Void, Never>?
     var recentAppPIDs: [pid_t] = []
     private var appObserver: NSObjectProtocol?
     let overlay = Overlay()
@@ -261,27 +291,53 @@ final class Agent: ObservableObject {
             said = "Ready."
         }
     }
-    private func cancelWork(keepPreparedDisplay:Bool = false) {
+    func dismissReply() {
+        reply = ""
+        replyIsAnswer = false
+        replyID += 1
+    }
+
+    private func stopDictationOnly() {
+        dictationToken = UUID()
+        dictationJob?.cancel()
+        dictationJob = nil
+        resumeDictation?.cancel()
+        resumeDictation = nil
+        warmScreenTask?.cancel()
+        warmScreenTask = nil
+        dictating = false
+        micLevel = 0
+        speech.stop()
+    }
+
+    private func stopTTS() {
+        ttsTask?.cancel()
+        ttsTask = nil
+        ttsPlayer?.stop()
+        ttsPlayer = nil
+        if narrator.isSpeaking { narrator.stopSpeaking(at: .immediate) }
+    }
+
+    private func cancelWork(keepPreparedDisplay: Bool = false, stopDictation: Bool = true) {
         prediction?.cancel()
         prediction = nil
         preview = nil
-        warmScreenTask?.cancel()
-        warmScreenTask = nil
-        if warmingDisplay && !keepPreparedDisplay {preparationCapture.stop()}
+        if warmingDisplay && !keepPreparedDisplay { preparationCapture.stop() }
         warmingDisplay = false
         speechEnded = nil
-        if narrator.isSpeaking {narrator.stopSpeaking(at:.immediate)}
+        stopTTS()
         priming?.cancel()
         priming = nil
         turn.invalidate()
         job?.cancel()
         job = nil
+        isExecutingCommand = false
         idleStop?.cancel()
-        resumeDictation?.cancel()
-        resumeDictation = nil
-        dictating = false
-        micLevel = 0
-        speech.stop()
+        if stopDictation {
+            stopDictationOnly()
+            commandQueue.removeAll()
+            queuedCount = 0
+        }
         pending?.resolve(false)
         pending = nil
         liveFrame = nil
@@ -370,18 +426,81 @@ final class Agent: ObservableObject {
         times = StepTimes(now: started)
         completed = 0
         usedPreparation = false
+        lastTurnWasAnswer = false
         dollars = 0
         lastCost = ""
         said = ""
-        reply = ""
     }
     func bill(_ amount: Double?) {
         if let amount, let d = dollars { dollars = d + amount } else { dollars = nil }
     }
+    private func recordTurnMemory(command: String, outcome: String) {
+        guard fixturePID == nil, !command.isEmpty else { return }
+        let appName = NSWorkspace.shared.frontmostApplication?.localizedName ?? "Mac"
+        let stepsDesc = currentCommandSteps.isEmpty
+            ? SessionRedactor.sanitize(outcome)
+            : SessionRedactor.sanitize(currentCommandSteps.suffix(3).joined(separator: "; ")) + " -> " + SessionRedactor.sanitize(outcome)
+        recentTurns.append(TurnRecord(
+            at: ProcessInfo.processInfo.systemUptime,
+            app: appName,
+            command: SessionRedactor.sanitize(command),
+            summary: String(stepsDesc.prefix(220))))
+        if recentTurns.count > 6 { recentTurns.removeFirst(recentTurns.count - 6) }
+    }
+    private func recentConversationLines() -> [String] {
+        let now = ProcessInfo.processInfo.systemUptime
+        return recentTurns
+            .filter { now - $0.at < 300 }
+            .suffix(4)
+            .map { "- [\($0.app)] User: \"\($0.command)\" -> \($0.summary)" }
+    }
+    private func speakReply(_ text: String) {
+        guard fixturePID == nil, !text.isEmpty else { return }
+        stopTTS()
+        let wasDictating = dictating
+        if wasDictating { stopDictationOnly() }
+        let cleanText = String(text.prefix(500))
+        ttsTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            var playedCloud = false
+            if let key = KeyStore.load(), !key.isEmpty, self.mode != .local,
+                let mp3 = try? await Router.synthesizeSpeech(key: key, text: cleanText, voice: self.voice),
+                !Task.isCancelled,
+                let player = try? AVAudioPlayer(data: mp3)
+            {
+                self.ttsPlayer = player
+                player.prepareToPlay()
+                if player.play() {
+                    playedCloud = true
+                    while player.isPlaying && !Task.isCancelled {
+                        try? await Task.sleep(for: .milliseconds(80))
+                    }
+                }
+                self.ttsPlayer = nil
+            }
+            if !playedCloud && !Task.isCancelled {
+                let utt = AVSpeechUtterance(string: cleanText)
+                self.narrator.speak(utt)
+                while self.narrator.isSpeaking && !Task.isCancelled {
+                    try? await Task.sleep(for: .milliseconds(80))
+                }
+            }
+            guard !Task.isCancelled, self.isOn, self.mode != .live, self.micOn,
+                self.continuousVoice, self.permissions.mic, !self.dictating, self.pending == nil
+            else { return }
+            self.dictate(preserveStatus: true)
+        }
+    }
     private func finish(_ message: String, error: String? = nil, cancelled: Bool = false) {
         screenSnapshot = nil
+        job = nil
+        isExecutingCommand = false
         said = message
-        reply = message
+        if !message.isEmpty {
+            replyIsAnswer = lastTurnWasAnswer || (message.count >= 55 && error == nil && !cancelled)
+            reply = message
+            replyID += 1
+        }
         phase = .listening
         liveFrame = nil
         liveFocus = nil
@@ -389,22 +508,33 @@ final class Agent: ObservableObject {
         if !currentCommandText.isEmpty && (cancelled || error != nil || !currentCommandSteps.isEmpty) {
             lastCommandContext = (currentCommandText, ProcessInfo.processInfo.systemUptime, currentCommandSteps)
         }
+        if !cancelled && error == nil && !currentCommandText.isEmpty {
+            recordTurnMemory(command: currentCommandText, outcome: message)
+        }
         recorder.finishTurn(
             outcome: message, completedSteps: completed, times: times, dollars: dollars,
             costLabel: lastCost, error: error, cancelled: cancelled)
         if usedPreparation { log("Prepared locally before submit") }
+        let shouldSpeak = speakResults && fixturePID == nil && !cancelled && error == nil
+            && (lastTurnWasAnswer || (!dictating && completed > 0))
         if let speechEnded {
             if let dispatch = times.offsets[.dispatch] {
                 log(String(format:"Speech end to dispatch ~%.0f ms", max(0,started-speechEnded)*1000+dispatch))
-            }
-            if speakResults && completed > 0 && fixturePID == nil && message.hasPrefix("Verified") {
-                narrator.speak(AVSpeechUtterance(string:"Done."))
             }
         }
         if !times.summary.isEmpty { log(times.summary) }
         log(
             String(format: "Total %.0f ms · ", (ProcessInfo.processInfo.systemUptime - started) * 1000)
                 + lastCost)
+        // If more commands are already queued from live streaming or follow-ups, execute the next one immediately!
+        if fixturePID == nil && isOn && !cancelled && !commandQueue.isEmpty {
+            drainCommandQueue()
+            return
+        }
+        if shouldSpeak {
+            speakReply(lastTurnWasAnswer ? message : (message.hasPrefix("Verified") ? "Done." : message))
+            return
+        }
         let epoch = turn.epoch
         idleStop?.cancel()
         idleStop = Task {
@@ -412,15 +542,54 @@ final class Agent: ObservableObject {
             if !Task.isCancelled, self.turn.accepts(epoch), self.phase == .listening { self.capturer.stop() }
         }
         resumeDictation?.cancel()
-        if speechEnded != nil && isOn && mode != .live && micOn && continuousVoice && permissions.mic && fixturePID == nil && !cancelled && error == nil {
+        if speechEnded != nil && isOn && mode != .live && micOn && continuousVoice && permissions.mic && fixturePID == nil && !cancelled && error == nil && !dictating {
             resumeDictation = Task { [weak self] in
-                try? await Task.sleep(for: .milliseconds(700))
+                try? await Task.sleep(for: .milliseconds(250))
                 guard !Task.isCancelled, let self, self.isOn, self.mode != .live, self.micOn,
-                    self.phase == .listening, !self.dictating, self.pending == nil
+                    !self.dictating, self.pending == nil
                 else { return }
                 self.dictate(preserveStatus: true)
             }
         }
+    }
+    private static func stripWakeWordIfPresent(_ raw: String) -> (matched: Bool, command: String) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+        let wakes = [
+            "hey glider, ", "hey glider ", "ok glider, ", "ok glider ", "okay glider, ", "okay glider ",
+            "glider, ", "glider ", "эй глайдер, ", "эй глайдер ", "хей глайдер, ", "хей глайдер ",
+            "глайдер, ", "глайдер ",
+        ]
+        for w in wakes where lower.hasPrefix(w) {
+            return (true, String(trimmed.dropFirst(w.count)).trimmingCharacters(in: .whitespaces))
+        }
+        if ["hey glider", "glider", "глайдер", "эй глайдер"].contains(lower.trimmingCharacters(in: CharacterSet(charactersIn: ".?! "))) {
+            return (true, "")
+        }
+        return (false, trimmed)
+    }
+    private func enqueueVoiceCommand(_ text: String, spokenAt: TimeInterval?, fromDictation: Bool) {
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, isOn else { return }
+        if !isExecutingCommand && commandQueue.isEmpty {
+            submit(clean, spokenAt: spokenAt, expectedFocus: nil, fromDictation: fromDictation, preserveDictation: true)
+        } else {
+            commandQueue.append(QueuedCommand(text: clean, spokenAt: spokenAt, fromDictation: fromDictation))
+            queuedCount = commandQueue.count
+            log("Queued: \(clean)")
+            if !isExecutingCommand {
+                drainCommandQueue()
+            }
+        }
+    }
+    private func drainCommandQueue() {
+        guard !isExecutingCommand, isOn, !commandQueue.isEmpty else {
+            queuedCount = commandQueue.count
+            return
+        }
+        let next = commandQueue.removeFirst()
+        queuedCount = commandQueue.count
+        submit(next.text, spokenAt: next.spokenAt, expectedFocus: nil, fromDictation: next.fromDictation, preserveDictation: true)
     }
     func dictate(preserveStatus: Bool = false) {
         if dictating {
@@ -431,22 +600,33 @@ final class Agent: ObservableObject {
         guard mode != .live, !demoRunning else { return }
         if !isOn { start(listen: false) }
         if fixturePID == nil && !micOn { micOn = true }
-        cancelWork()
-        dictating = true
-        phase = .listening
-        if !preserveStatus {
-            said = autoFinish ? "Listening… just speak." : "Listening… click Finish when done."
+        // Only cancel active execution when starting fresh from idle; never interrupt an already-running command
+        // when restarting continuous listening in the background!
+        if !preserveStatus && !isExecutingCommand {
+            cancelWork()
+        } else {
+            stopDictationOnly()
         }
-        let token = turn.epoch
+        stopTTS()
+        clauseSplitter.reset()
+        dictating = true
+        if !isExecutingCommand { phase = .listening }
+        if !preserveStatus {
+            said = wakeWordRequired
+                ? "Listening for “Hey Glider”…"
+                : (autoFinish ? "Listening… just speak." : "Listening… click Finish when done.")
+        }
+        let dToken = UUID()
+        dictationToken = dToken
         let initialFocus = Focus()
-        if let initialFocus, permissions.control {
+        if let initialFocus, permissions.control, !isExecutingCommand {
             windowIndex.prepare(initialFocus)
         }
         if fixturePID == nil {
             if mode == .budget && KeyStore.load() != nil {
                 Router.warmConnection()
             }
-            if primeVision && permissions.screen {
+            if primeVision && permissions.screen && !isExecutingCommand {
                 warmScreenSnapshot(focus: initialFocus)
             }
         }
@@ -465,7 +645,7 @@ final class Agent: ObservableObject {
                 self.said = "No sound reaching the mic. Check your input device in System Settings → Sound."
             }
         }
-        if recorder.isRecording {
+        if recorder.isRecording && !isExecutingCommand {
             recorder.beginDictationTurn(
                 mode: mode.rawValue, autoFinish: autoFinish, focusBundle: initialFocus?.bundle ?? "desktop")
             let rec = recorder
@@ -475,21 +655,43 @@ final class Agent: ObservableObject {
                 rec?.recordSpeechEnd(trigger: trigger, endUptime: endTime, voicedSec: voiced, quietSec: quiet)
             }
         }
-        job = Task {
+        let lang = speechLanguage
+        let cloudKey = (lang == .auto && mode != .local) ? KeyStore.load() : nil
+        dictationJob = Task {
             do {
-                try await speech.start(autoFinish: autoFinish, quietThreshold: actionSpeed.quietThreshold) {
-                    [weak owner = self] text, final in
-                    guard let self = owner, self.turn.accepts(token) else { return }
-                    if let text, !text.isEmpty { self.said = text; self.reply = "" }
+                try await speech.start(
+                    autoFinish: autoFinish, quietThreshold: actionSpeed.quietThreshold,
+                    language: lang, cloudAPIKey: cloudKey
+                ) { [weak owner = self] text, final in
+                    guard let self = owner, self.dictationToken == dToken, self.isOn else { return }
+                    if let text, !text.isEmpty { self.said = text }
                     if !final, let text {
                         self.recorder.recordPartialTranscript(text)
-                        self.prepare(text)
+                        if !self.isExecutingCommand { self.prepare(text) }
+                        // Real-time incremental clause streaming: dispatch completed safe leading actions
+                        // BEFORE the user finishes a long multi-action sentence!
+                        if self.fixturePID == nil && !self.strictConfirmations && lang != .auto {
+                            let wakeOK = !self.wakeWordRequired
+                                || ProcessInfo.processInfo.systemUptime < self.wakeFollowUpUntil
+                                || Self.stripWakeWordIfPresent(text).matched
+                            if wakeOK {
+                                let streamSource = self.wakeWordRequired ? Self.stripWakeWordIfPresent(text).command : text
+                                let readyClauses = self.clauseSplitter.consumePartial(streamSource)
+                                for clause in readyClauses {
+                                    self.log("Streamed early: \(clause)")
+                                    if self.wakeWordRequired {
+                                        self.wakeFollowUpUntil = ProcessInfo.processInfo.systemUptime + 12.0
+                                    }
+                                    self.enqueueVoiceCommand(clause, spokenAt: ProcessInfo.processInfo.systemUptime, fromDictation: true)
+                                }
+                            }
+                        }
                     }
                     if final {
                         self.dictating = false
                         let clean = (text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                         let lowerClean = clean.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".?! "))
-                        if ["stop", "stop glider", "never mind", "nevermind", "cancel", "that's all"].contains(lowerClean) {
+                        if ["stop", "stop glider", "never mind", "nevermind", "cancel", "that's all", "стоп", "отмена"].contains(lowerClean) {
                             self.recorder.abortDictation(reason: "Stopped by voice.")
                             self.stop(reason: "Stopped.")
                             return
@@ -497,32 +699,67 @@ final class Agent: ObservableObject {
                         let ignoreNoise: Set<String> = [
                             "", "oh", "uh", "um", "ah", "hmm", "hm", "huh", "mm", "mhm", "what", "a", "the",
                         ]
+                        // Helper to restart continuous listening quickly (even while commands execute in parallel!).
+                        @MainActor func scheduleContinueListening(_ delayMs: Int = 180) {
+                            guard self.isOn && self.micOn && self.continuousVoice && self.permissions.mic && self.fixturePID == nil else { return }
+                            self.resumeDictation?.cancel()
+                            self.resumeDictation = Task { [weak self] in
+                                try? await Task.sleep(for: .milliseconds(delayMs))
+                                guard !Task.isCancelled, let self, self.isOn, self.mode != .live, self.micOn,
+                                    !self.dictating, self.pending == nil
+                                else { return }
+                                self.dictate(preserveStatus: true)
+                            }
+                        }
                         guard !clean.isEmpty, !ignoreNoise.contains(lowerClean) else {
-                            self.recorder.abortDictation(reason: clean.isEmpty ? "No speech recognized." : "Ignored filler noise.")
-                            self.cancelWork()
-                            if self.isOn && self.micOn && self.continuousVoice && self.permissions.mic {
-                                self.resumeDictation = Task { [weak self] in
-                                    try? await Task.sleep(for: .milliseconds(300))
-                                    guard !Task.isCancelled, let self, self.isOn, self.micOn,
-                                        self.phase == .listening, !self.dictating
-                                    else { return }
-                                    self.dictate(preserveStatus: true)
-                                }
-                            } else {
+                            if !self.isExecutingCommand {
+                                self.recorder.abortDictation(reason: clean.isEmpty ? "No speech recognized." : "Ignored filler noise.")
+                            }
+                            if self.continuousVoice && self.permissions.mic {
+                                scheduleContinueListening(250)
+                            } else if !self.isExecutingCommand {
                                 self.said = "Didn’t catch that. Try again."
                             }
                             return
                         }
-                        let validFocus = initialFocus
-                        self.submit(clean, spokenAt: self.speech.endTime, expectedFocus: validFocus, fromDictation: true)
+                        if self.fixturePID != nil {
+                            self.submit(clean, spokenAt: self.speech.endTime, expectedFocus: initialFocus, fromDictation: true)
+                            return
+                        }
+                        // Wake-word gate when enabled
+                        var effective = clean
+                        if self.wakeWordRequired {
+                            let wake = Self.stripWakeWordIfPresent(clean)
+                            let inFollowUp = ProcessInfo.processInfo.systemUptime < self.wakeFollowUpUntil
+                            guard wake.matched || inFollowUp else {
+                                scheduleContinueListening(200)
+                                return
+                            }
+                            self.wakeFollowUpUntil = ProcessInfo.processInfo.systemUptime + 12.0
+                            effective = wake.matched ? wake.command : clean
+                            if effective.isEmpty {
+                                self.replyIsAnswer = false
+                                self.reply = "I’m listening — go ahead!"
+                                self.replyID += 1
+                                scheduleContinueListening(160)
+                                return
+                            }
+                        }
+                        let remaining = self.clauseSplitter.finish(effective)
+                        let endAt = self.speech.endTime ?? ProcessInfo.processInfo.systemUptime
+                        for clause in remaining {
+                            self.enqueueVoiceCommand(clause, spokenAt: endAt, fromDictation: true)
+                        }
+                        // Immediately keep listening for follow-up commands while queued actions execute!
+                        scheduleContinueListening(180)
                     }
                 }
             } catch {
-                if turn.accepts(token) {
+                if dictationToken == dToken {
                     recorder.abortDictation(reason: error.localizedDescription)
                     speech.stop()
                     dictating = false
-                    said = error.localizedDescription
+                    if !isExecutingCommand { said = error.localizedDescription }
                 }
             }
         }
@@ -566,7 +803,10 @@ final class Agent: ObservableObject {
         }
     }
     func send(text: String) { submit(text) }
-    private func submit(_ text: String, spokenAt:TimeInterval? = nil,expectedFocus:Focus? = nil,fromDictation:Bool = false) {
+    private func submit(
+        _ text: String, spokenAt: TimeInterval? = nil, expectedFocus: Focus? = nil,
+        fromDictation: Bool = false, preserveDictation: Bool = false
+    ) {
         let rawTrimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         var t = fixturePID == nil ? ScreenMap.stripConversational(rawTrimmed) : rawTrimmed
         guard !t.isEmpty, !demoRunning else { return }
@@ -591,7 +831,10 @@ final class Agent: ObservableObject {
         }
         listedControls = []
         let prepared = preview
-        cancelWork(keepPreparedDisplay:warmingDisplay && prepared?.intent == QuickIntent(t) && prepared?.intent.visual == true)
+        cancelWork(
+            keepPreparedDisplay: warmingDisplay && prepared?.intent == QuickIntent(t) && prepared?.intent.visual == true,
+            stopDictation: !preserveDictation)
+        isExecutingCommand = true
         begin()
         speechEnded = spokenAt
         recorder.beginSubmission(
@@ -606,7 +849,7 @@ final class Agent: ObservableObject {
         let token = turn.epoch
         job = Task {
             do {
-                let result = try await route(t, token,prepared,expectedFocus)
+                let result = try await route(t, token, prepared, expectedFocus)
                 try check(token)
                 finish(result)
             } catch {
@@ -890,7 +1133,7 @@ final class Agent: ObservableObject {
         return try await visual(key, text, frame, focus, fullScreen: fullScreen, token)
     }
 
-    private func currentScreenSnapshot(focus: Focus?, axSeed: [Candidate], token: UInt64) async throws -> ScreenSnapshot {
+    func currentScreenSnapshot(focus: Focus?, axSeed: [Candidate], token: UInt64) async throws -> ScreenSnapshot {
         if let snap = screenSnapshot, snap.isFresh(for: focus), !snap.elements.isEmpty {
             usedPreparation = true
             recorder.recordPreparationUsed(ocrReused: true)
@@ -940,6 +1183,8 @@ final class Agent: ObservableObject {
     private enum ScreenMapAction {
         case physical(ParsedCall, label: String, screenPoint: CGPoint?)
         case native(NaturalIntent, label: String)
+        case readPage
+        case answer(String)
     }
 
     private struct ParsedScreenMapStep {
@@ -1054,11 +1299,19 @@ final class Agent: ObservableObject {
             case "bottom": layout = .tile(.bottom, app: cleanApp("app")); label = "Tile bottom"
             case "maximize": layout = .tile(.maximize, app: cleanApp("app")); label = "Maximize"
             case "center": layout = .tile(.center, app: cleanApp("app")); label = "Center window"
+            case "minimize": layout = .minimize(app: cleanApp("app")); label = "Minimize"
             default: return nil
             }
             return ParsedScreenMapStep(
                 action: .native(.windowLayout(layout), label: label),
                 done: done)
+        case "read_page":
+            return ParsedScreenMapStep(action: .readPage, done: false)
+        case "answer_user":
+            guard let ans = (obj["answer"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                !ans.isEmpty
+            else { return nil }
+            return ParsedScreenMapStep(action: .answer(ans), done: true)
         case "click_element":
             guard let id = (obj["id"] as? NSNumber)?.intValue,
                 let el = elements.first(where: { $0.id == id })
@@ -1128,17 +1381,32 @@ final class Agent: ObservableObject {
         return singlePrefixes.contains(where: { lower.hasPrefix($0) })
     }
 
-    /// Text-only screen-map loop (~250–500 ms per round, up to 3 batched steps per round).
+    private static func looksLikeQuestion(_ text: String) -> Bool {
+        let lower = text.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        if lower.hasSuffix("?") { return true }
+        let prefixes = [
+            "how many", "how much", "how long", "how ", "what ", "what's ", "who ", "who's ",
+            "when ", "where ", "why ", "tell me", "summarize", "explain", "read ",
+            "сколько", "что ", "кто ", "когда ", "где ", "почему ", "скажи", "расскажи", "прочитай",
+        ]
+        return prefixes.contains(where: { lower.hasPrefix($0) }) || lower.contains(" tell me ") || lower.contains(" how many ")
+    }
+
+    /// Text-only screen-map loop (~250–500 ms per round, up to 3 batched steps per round, up to 8 rounds for multi-step research).
     /// Returns nil ONLY if the model asks for a screenshot (`NEED_SCREENSHOT`) so the caller falls back seamlessly to `visual(...)`.
-    private func screenMapLoop(
+    func screenMapLoop(
         _ key: String, _ text: String, _ initial: ScreenSnapshot, _ initialFocus: Focus?, _ token: UInt64
     ) async throws -> String? {
         var snap = initial
         var focus = initialFocus
         var history: [String] = []
         var clickedPoints: [CGPoint] = []
+        var pageText: String? = (Self.looksLikeQuestion(text) && permissions.control)
+            ? focus.map { AX.visiblePageText(pid: $0.pid) }
+            : nil
+        let recent = recentConversationLines()
         let singleClickGoal = Self.isLikelySingleClickCommand(text)
-        for _ in 0..<4 {
+        for _ in 0..<8 {
             try check(token)
             phase = .thinking
             log("ScreenMap · " + VisionTier.budget.rawValue)
@@ -1152,6 +1420,7 @@ final class Agent: ObservableObject {
             recorder.recordRoute("screenmap_luna", detail: "\(candidates.count) items")
             let result = try await Router.screenMap(
                 key, command: text, appBundle: focus?.bundle, openApps: openApps,
+                recentTurns: recent, pageText: pageText,
                 elements: candidates, history: history, batch: true, fullAccess: fullAccessMode)
             try check(token)
             times.mark(.reply)
@@ -1163,6 +1432,9 @@ final class Agent: ObservableObject {
                     log("ScreenMap requested screenshot fallback")
                     return nil
                 }
+                if !replyTrimmed.isEmpty && replyTrimmed != "Done." {
+                    lastTurnWasAnswer = true
+                }
                 return replyTrimmed.isEmpty ? "Done." : replyTrimmed
             }
             let calls = Array(result.calls.prefix(3))
@@ -1171,6 +1443,8 @@ final class Agent: ObservableObject {
             var markedDone = false
             var clickedSingle = false
             var ranNative = false
+            var ranPhysical = false
+            var readFreshPage = false
             for (idx, tool) in calls.enumerated() {
                 try check(token)
                 guard let name = tool["name"] as? String, let args = tool["arguments"] as? String,
@@ -1179,6 +1453,19 @@ final class Agent: ObservableObject {
                     return history.isEmpty ? nil : lastMessage
                 }
                 switch step.action {
+                case .answer(let answerText):
+                    recorder.recordRoute("action", detail: "Answer · \(SessionRedactor.sanitize(String(answerText.prefix(80))))")
+                    lastTurnWasAnswer = true
+                    completed += 1
+                    times.mark(.verified)
+                    return answerText
+                case .readPage:
+                    recorder.recordRoute("action", detail: "Read visible page text")
+                    focus = Focus() ?? focus
+                    pageText = focus.map { AX.visiblePageText(pid: $0.pid, maxChars: 3000) } ?? ""
+                    history.append("Read page text (\(pageText?.count ?? 0) chars)")
+                    shouldObserve = true
+                    readFreshPage = true
                 case .native(let nativeIntent, let label):
                     // Guard against the model calling open_app for the app that is ALREADY frontmost
                     // when the user didn't even mention switching to that app (e.g. "open the third video" -> "Open Safari").
@@ -1224,6 +1511,7 @@ final class Agent: ObservableObject {
                     let isIntermediate = idx < calls.count - 1
                     let effect = try await physical(
                         call, snap.frame, focus, fullScreen: true, batchedStep: isIntermediate, token)
+                    ranPhysical = true
                     lastMessage = screenPoint != nil && effect.observe ? "Clicked \(label)." : effect.message
                     if let sp = screenPoint {
                         clickedPoints.append(sp)
@@ -1245,6 +1533,9 @@ final class Agent: ObservableObject {
             // Stop immediately with ZERO extra thinking rounds once done or a single-click navigation goal succeeded.
             if markedDone || (singleClickGoal && clickedSingle) {
                 return lastMessage
+            }
+            if readFreshPage && !ranNative && !ranPhysical {
+                continue
             }
             guard shouldObserve else { return lastMessage }
             // Refresh live screen map for the next round.

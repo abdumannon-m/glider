@@ -129,6 +129,7 @@ struct PanelView: View {
     @State private var askedAt = Date()
     @State private var replyShown = false
     @State private var replyTimer: Task<Void, Never>?
+    @State private var copiedReply = false
 
     private var isVoiceLive: Bool {
         agent.dictating || (agent.mode == .live && agent.isOn && agent.phase == .listening && agent.micOn)
@@ -190,16 +191,17 @@ struct PanelView: View {
 
     private var pillKind: PillKind? {
         guard !isExpanded, agent.pending == nil else { return nil }
-        if agent.dictating || isVoiceLive { return .listening }
         switch agent.phase {
         case .connecting, .thinking: return .thinking
         case .acting: return .working
-        default: return nil
+        default: break
         }
+        if agent.dictating || isVoiceLive { return .listening }
+        return nil
     }
 
     private var showReplyBubble: Bool {
-        replyShown && !agent.reply.isEmpty && !isExpanded && agent.pending == nil && !agent.dictating
+        replyShown && !agent.reply.isEmpty && !isExpanded && agent.pending == nil
     }
 
     private var popIn: AnyTransition {
@@ -209,14 +211,16 @@ struct PanelView: View {
             removal: .opacity.combined(with: .scale(scale: 0.92, anchor: .top)))
     }
 
-    /// Shows the reply, then lets it fade after enough time to read it.
+    /// Shows the reply. Full answers stay pinned until dismissed; short status confirmations fade cleanly.
     private func presentReply(_ text: String) {
         replyTimer?.cancel()
+        copiedReply = false
         guard !text.isEmpty else { replyShown = false; return }
         replyShown = true
+        guard !agent.replyIsAnswer else { return }
         let words = Double(text.split(separator: " ").count)
         replyTimer = Task {
-            try? await Task.sleep(for: .seconds(min(15, 4 + words * 0.35)))
+            try? await Task.sleep(for: .seconds(min(12, 6.0 + words * 0.35)))
             if !Task.isCancelled { replyShown = false }
         }
     }
@@ -228,9 +232,28 @@ struct PanelView: View {
             } else {
                 BusyDots(still: reduceMotion)
             }
-            Text(pillKind == .listening ? "Listening" : pillKind == .thinking ? "Thinking" : "Working")
-                .font(.system(size: 13, weight: .semibold))
-                .contentTransition(.opacity)
+            Text(
+                pillKind == .listening
+                    ? (agent.wakeWordRequired ? "Hey Glider" : "Listening")
+                    : pillKind == .thinking ? "Thinking" : "Working"
+            )
+            .font(.system(size: 13, weight: .semibold))
+            .contentTransition(.opacity)
+            if pillKind != .listening && agent.dictating {
+                Circle()
+                    .fill(Color.green)
+                    .frame(width: 6, height: 6)
+                    .help("Still listening for follow-up commands")
+            }
+            if agent.queuedCount > 0 {
+                Text("+\(agent.queuedCount)")
+                    .font(.system(size: 11, weight: .bold).monospacedDigit())
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(Color.accentBlue))
+                    .help("\(agent.queuedCount) queued command\(agent.queuedCount == 1 ? "" : "s")")
+            }
             Button(action: { agent.stop(reason: "") }) {
                 Circle()
                     .fill(.primary)
@@ -251,26 +274,107 @@ struct PanelView: View {
     }
 
     private var replyBubble: some View {
-        let font = NSFont.systemFont(ofSize: 15, weight: .medium)
-        let natural = (agent.reply as NSString).size(withAttributes: [.font: font]).width
-        let width = min(320, ceil(natural) + 2)
-        let ink = Color.black.opacity(0.88)
+        let ink = Color.black.opacity(0.90)
         return VStack(spacing: 3) {
-            Circle().fill(ink).frame(width: 9, height: 9)      // a little tail pointing back at Glider
-            Text(agent.reply)
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(.white)
-                .lineLimit(8)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(width: width, alignment: .leading)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
-                .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(ink))
+            Circle().fill(ink).frame(width: 8, height: 8)      // a little tail pointing back at Glider
+            if agent.replyIsAnswer {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        Label("Glider", systemImage: "sparkles")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.68))
+                        Spacer()
+                        Button(action: {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(agent.reply, forType: .string)
+                            copiedReply = true
+                            Task {
+                                try? await Task.sleep(for: .seconds(1.5))
+                                copiedReply = false
+                            }
+                        }) {
+                            Label(copiedReply ? "Copied" : "Copy", systemImage: copiedReply ? "checkmark" : "doc.on.doc")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.85))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(Capsule().fill(.white.opacity(0.12)))
+                        }
+                        .buttonStyle(.plain)
+                        .help("Copy reply")
+                        Button(action: {
+                            replyTimer?.cancel()
+                            replyShown = false
+                            agent.dismissReply()
+                        }) {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(.white.opacity(0.75))
+                                .frame(width: 20, height: 20)
+                                .background(Circle().fill(.white.opacity(0.12)))
+                        }
+                        .buttonStyle(.plain)
+                        .help("Dismiss")
+                        .accessibilityLabel("Dismiss reply")
+                    }
+                    ScrollView {
+                        Text(agent.reply)
+                            .font(.system(size: 14, weight: .regular))
+                            .foregroundStyle(.white)
+                            .lineSpacing(3)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxHeight: 220)
+                    .fixedSize(horizontal: false, vertical: agent.reply.count < 260)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .frame(width: 344, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(ink))
+                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(.white.opacity(0.14), lineWidth: 1))
+                .shadow(color: .black.opacity(0.28), radius: 14, y: 6)
+            } else {
+                let font = NSFont.systemFont(ofSize: 14.5, weight: .medium)
+                let natural = (agent.reply as NSString).size(withAttributes: [.font: font]).width
+                let textWidth = min(290, ceil(natural) + 2)
+                HStack(alignment: .center, spacing: 8) {
+                    Text(agent.reply)
+                        .font(.system(size: 14.5, weight: .medium))
+                        .foregroundStyle(.white)
+                        .lineLimit(4)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(width: textWidth, alignment: .leading)
+                    Button(action: {
+                        replyTimer?.cancel()
+                        replyShown = false
+                        agent.dismissReply()
+                    }) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(.white.opacity(0.65))
+                            .frame(width: 18, height: 18)
+                            .background(Circle().fill(.white.opacity(0.12)))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Dismiss")
+                    .accessibilityLabel("Dismiss reply")
+                }
+                .padding(.leading, 14)
+                .padding(.trailing, 10)
+                .padding(.vertical, 9)
+                .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(ink))
+                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(.white.opacity(0.12), lineWidth: 1))
                 .shadow(color: .black.opacity(0.22), radius: 12, y: 5)
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    replyTimer?.cancel()
+                    replyShown = false
+                    agent.dismissReply()
+                }
+            }
         }
-        .contentShape(Rectangle())
-        .onTapGesture { replyShown = false }
-        .help("Click to dismiss")
         .accessibilityLabel("Glider says: \(agent.reply)")
     }
 
@@ -302,6 +406,7 @@ struct PanelView: View {
             })
             .animation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.8), value: pillKind)
             .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.82), value: showReplyBubble)
+            .onChange(of: agent.replyID) { _, _ in presentReply(agent.reply) }
             .onChange(of: agent.reply) { _, r in presentReply(r) }
             .padding(.top, 8)
             .frame(width: PanelController.canvas.width, height: PanelController.canvas.height, alignment: .top)
@@ -712,6 +817,8 @@ struct SettingsView: View {
     @State private var key = ""
     @State private var hasKey = KeyStore.load() != nil
     @State private var speed: Agent.ActionSpeed = .fast
+    @State private var speechLanguage: SpeechLanguage = .english
+    @State private var wakeWordRequired = false
     @State private var continuousVoice = true
     @State private var autoFinish = true
     @State private var speakResults = false
@@ -733,6 +840,17 @@ struct SettingsView: View {
             return "Acts right away on clicks and drafts; asks before sending messages, posting, or deleting."
         case .careful:
             return "Asks for your approval before clicks, shortcuts, and opening links."
+        }
+    }
+
+    private func languageDescription(_ lang: SpeechLanguage) -> String {
+        switch lang {
+        case .english:
+            return "Fast on-device English with real-time action streaming."
+        case .russian:
+            return "Fast on-device Russian with real-time action streaming."
+        case .auto:
+            return "Automatically understands English, Russian, Kazakh, Arabic, French, and mixed languages (uses OpenAI key)."
         }
     }
 
@@ -773,6 +891,25 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Voice language").font(.system(size: 12.5, weight: .semibold))
+                    Picker("Voice language", selection: $speechLanguage) {
+                        ForEach(SpeechLanguage.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    Text(languageDescription(speechLanguage))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Toggle("Speak answers out loud (natural voice)", isOn: $speakResults)
+                    Toggle("Require “Hey Glider” wake word", isOn: $wakeWordRequired)
+                }
+                .font(.system(size: 12.5))
 
                 VStack(alignment: .leading, spacing: 5) {
                     Text("OpenAI API key (optional)").font(.system(size: 12.5, weight: .semibold))
@@ -816,7 +953,6 @@ struct SettingsView: View {
                             Toggle("Keep listening after each command", isOn: $continuousVoice)
                             Toggle("Finish automatically when you pause speaking", isOn: $autoFinish)
                             Toggle("Confirm every click", isOn: $confirmEveryAction)
-                            Toggle("Speak short confirmation", isOn: $speakResults)
                             Toggle("Prepare screen text while speaking", isOn: $primeVision)
                             if mode == .budget {
                                 Toggle("Start visual tasks with Terra", isOn: $preferDetail)
@@ -868,12 +1004,15 @@ struct SettingsView: View {
                         }
                         if agent.isOn { agent.stop() }
                         agent.actionSpeed = speed
+                        agent.speechLanguage = speechLanguage
+                        agent.wakeWordRequired = wakeWordRequired
                         agent.continuousVoice = continuousVoice
                         agent.autoFinish = autoFinish
                         agent.speakResults = speakResults
                         agent.primeVision = primeVision
                         agent.preferDetail = preferDetail
                         agent.confirmEveryAction = confirmEveryAction
+                        UserDefaults.standard.set(speechLanguage.rawValue, forKey: "speechLanguage")
                         for (name, value) in [
                             ("continuousVoice", continuousVoice),
                             ("autoFinish", autoFinish),
@@ -881,6 +1020,7 @@ struct SettingsView: View {
                             ("preferDetail", preferDetail),
                             ("speakResults", speakResults),
                             ("confirmEveryAction", confirmEveryAction),
+                            ("wakeWordRequired", wakeWordRequired),
                         ] {
                             UserDefaults.standard.set(value, forKey: name)
                         }
@@ -906,6 +1046,8 @@ struct SettingsView: View {
         .frame(maxHeight: 520)
         .onAppear {
             speed = agent.actionSpeed
+            speechLanguage = agent.speechLanguage
+            wakeWordRequired = agent.wakeWordRequired
             model = agent.model
             voice = agent.voice
             continuousVoice = agent.continuousVoice

@@ -160,4 +160,58 @@ final class V06Tests: XCTestCase {
         let ytPicks = ScreenMap.shortlist(ytItems, command: "open the video with Hikaru", bounds: CGRect(x: 0, y: 0, width: 1440, height: 900))
         XCTAssertEqual(ytPicks.first?.id, 2)
     }
+
+    func testStreamingClauseSplitterAndSkydiveFeatures() {
+        // 1. Live partial streaming emits safe leading actions BEFORE the user finishes speaking
+        var splitter = StreamingClauseSplitter()
+        XCTAssertEqual(splitter.consumePartial("open safari"), [])
+        XCTAssertEqual(splitter.consumePartial("open safari open"), [])
+        XCTAssertEqual(splitter.consumePartial("open safari open youtube"), ["open safari"])
+        XCTAssertEqual(splitter.consumePartial("open safari open youtube and search for"), ["open youtube"])
+        XCTAssertEqual(splitter.finish("open safari open youtube and search for cats"), ["search for cats"])
+
+        // 2. Guardrails: never cut two-app split screen, multi-word app names, or self-corrections
+        var guardSplitter = StreamingClauseSplitter()
+        XCTAssertEqual(guardSplitter.consumePartial("split screen with Chrome and Telegram"), [])
+        XCTAssertEqual(guardSplitter.finish("split screen with Chrome and Telegram"), ["split screen with Chrome and Telegram"])
+
+        var multiWordSplitter = StreamingClauseSplitter()
+        XCTAssertEqual(multiWordSplitter.consumePartial("open google chrome and search"), [])
+        XCTAssertEqual(multiWordSplitter.consumePartial("open google chrome and search weather"), ["open google chrome"])
+        XCTAssertEqual(multiWordSplitter.finish("open google chrome and search weather"), ["search weather"])
+
+        var correctionSplitter = StreamingClauseSplitter()
+        XCTAssertEqual(correctionSplitter.consumePartial("open safari no actually telegram"), [])
+        XCTAssertEqual(correctionSplitter.finish("open safari no actually telegram"), ["open safari no actually telegram"])
+
+        var thenAfterSplit = StreamingClauseSplitter()
+        XCTAssertEqual(
+            thenAfterSplit.finish("split screen with Mail and Notes then write hello"),
+            ["split screen with Mail and Notes", "write hello"])
+
+        // 3. Hardware media & volume controls (English + Russian)
+        XCTAssertEqual(NaturalIntent("pause it"), .media(.playPause))
+        XCTAssertEqual(NaturalIntent("put it on pause"), .media(.playPause))
+        XCTAssertEqual(NaturalIntent("turn up the volume"), .media(.volumeUp))
+        XCTAssertEqual(NaturalIntent("make it quieter"), .media(.volumeDown))
+        XCTAssertEqual(NaturalIntent("mute"), .media(.mute))
+        XCTAssertEqual(NaturalIntent("next song"), .media(.nextTrack))
+        XCTAssertEqual(NaturalIntent("поставь на паузу"), .media(.playPause))
+        XCTAssertEqual(NaturalIntent("сделай громче"), .media(.volumeUp))
+        XCTAssertEqual(NaturalIntent("выключи звук"), .media(.mute))
+
+        // 4. One-shot YouTube auto-play (English + Russian)
+        XCTAssertEqual(NaturalIntent("play music from A Star Is Born"), .playYouTube(query: "A Star Is Born"))
+        XCTAssertEqual(NaturalIntent("play lo-fi beats on YouTube"), .playYouTube(query: "lo-fi beats"))
+        XCTAssertEqual(NaturalIntent("включи музыку из фильма A Star Is Born"), .playYouTube(query: "A Star Is Born"))
+
+        // 5. Multilingual / Russian natural commands & browser alias
+        XCTAssertEqual(NaturalIntent("open the browser"), .openApp("Browser"))
+        XCTAssertEqual(NaturalIntent("открой браузер"), .openApp("Browser"))
+        XCTAssertEqual(NaturalIntent("открой телеграм"), .openApp("Telegram"))
+        XCTAssertEqual(NaturalIntent("новая вкладка"), .browserNav(.newTab))
+        XCTAssertEqual(
+            NaturalIntent("раздели экран телеграм и клод"),
+            .windowLayout(.split(left: "Telegram", right: "Claude")))
+    }
 }

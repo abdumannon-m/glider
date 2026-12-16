@@ -158,7 +158,8 @@ public enum ScreenMap {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         let prefixes = [
             "hey glider, ", "hey glider ", "ok glider, ", "ok glider ", "okay glider, ", "okay glider ",
-            "glider, ", "glider ", "all right, ", "all right ", "alright, ", "alright ",
+            "glider, ", "glider ", "глайдер, ", "глайдер ", "эй глайдер, ", "эй глайдер ", "пожалуйста ",
+            "all right, ", "all right ", "alright, ", "alright ",
             "okay, ", "okay ", "ok, ", "ok ", "no, ", "no ", "actually, ", "actually ",
             "wait, ", "wait ", "now, ", "now ", "so, ", "so ", "well, ", "well ",
             "oh, ", "oh ", "uh, ", "uh ", "um, ", "um ",

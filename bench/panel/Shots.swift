@@ -111,6 +111,14 @@ final class Shots {
         reset()
         agent.phase = .failed("Control moved or is covered.")
         await capture("6-error")
+
+        reset()
+        keepController?.uiState.hovered = false
+        agent.isOn = true; agent.phase = .acting; agent.dictating = true; agent.queuedCount = 2
+        agent.replyIsAnswer = true
+        agent.reply = "Steve Jobs co-founded Apple in 1976 with Steve Wozniak and Ronald Wayne.\n\nThis answer stays pinned right below Glider while you keep speaking, with one-click Copy and Dismiss."
+        agent.replyID += 1
+        await capture("7-answer")
         NSApp.terminate(nil)
     }
 }

@@ -235,7 +235,8 @@ enum LocalVision {
     ) throws -> [Candidate] {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = level
-        request.recognitionLanguages = ["en-US"]
+        request.automaticallyDetectsLanguage = true
+        request.recognitionLanguages = ["en-US", "ru-RU", "fr-FR", "es-ES", "de-DE"]
         request.usesLanguageCorrection = false
         if minTextHeight > 0 { request.minimumTextHeight = minTextHeight }
         try VNImageRequestHandler(cgImage: frame.image, options: [:]).perform([request])
