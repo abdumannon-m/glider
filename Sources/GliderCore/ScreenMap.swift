@@ -75,6 +75,7 @@ public enum ScreenMap {
         let wantsInput = !cmdWords.isDisjoint(with: [
             "type", "write", "say", "saying", "send", "text", "message", "reply", "search", "ask", "fill", "enter",
         ])
+        let wantsVideo = !cmdWords.isDisjoint(with: ["video", "play", "watch"]) && !cmdWords.contains("channel")
         let inputHints: Set<String> = ["message", "write", "search", "ask", "reply", "type", "chat", "comment", "compose"]
         var scored = [(ScreenElement, Int)]()
         for item in items {
@@ -88,6 +89,10 @@ public enum ScreenMap {
             if !query.isEmpty && query.isSubset(of: words) { score += 16 }
             if wantsInput && (item.role == "field" || !words.isDisjoint(with: inputHints)) {
                 score += 6
+            }
+            // On YouTube, avoid clicking "Go to channel ..." avatar buttons when the user asks to open/play a video.
+            if wantsVideo && (label.hasPrefix("go to channel") || label.contains("subscribe") || words.contains("channel")) {
+                score -= 15
             }
             if let focusBounds, focusBounds.contains(point) {
                 score += 3

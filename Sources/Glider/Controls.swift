@@ -184,24 +184,39 @@ enum AX {
         AXUIElementPerformAction(win, "AXRaise" as CFString)
         return ok
     }
-    static func recentVisibleAppPIDs(excluding: Set<pid_t>) -> [pid_t] {
-        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
-            as? [[String: Any]]
-        else { return [] }
-        var seen = excluding
-        var pids: [pid_t] = []
-        for w in list {
-            guard (w[kCGWindowLayer as String] as? Int) == 0,
-                let pid = w[kCGWindowOwnerPID as String] as? pid_t,
-                !seen.contains(pid),
-                let boundsDict = w[kCGWindowBounds as String] as? [String: Any],
-                let rect = CGRect(dictionaryRepresentation: boundsDict as CFDictionary),
-                rect.width >= 140, rect.height >= 140,
-                let app = NSRunningApplication(processIdentifier: pid),
-                app.activationPolicy == .regular, !app.isTerminated, !app.isHidden
-            else { continue }
-            seen.insert(pid)
-            pids.append(pid)
+    static func recentVisibleAppPIDs(excluding: Set<pid_t>, preferredOrder: [pid_t] = []) -> [pid_t] {
+        func collect(options: CGWindowListOption, allowHidden: Bool) -> [pid_t] {
+            guard let list = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else { return [] }
+            var seen = excluding
+            var pids: [pid_t] = []
+            for w in list {
+                guard (w[kCGWindowLayer as String] as? Int) == 0,
+                    let pid = w[kCGWindowOwnerPID as String] as? pid_t,
+                    !seen.contains(pid),
+                    let boundsDict = w[kCGWindowBounds as String] as? [String: Any],
+                    let rect = CGRect(dictionaryRepresentation: boundsDict as CFDictionary),
+                    rect.width >= 140, rect.height >= 140,
+                    let app = NSRunningApplication(processIdentifier: pid),
+                    app.activationPolicy == .regular, !app.isTerminated,
+                    (allowHidden || !app.isHidden)
+                else { continue }
+                seen.insert(pid)
+                pids.append(pid)
+            }
+            return pids
+        }
+        var pids = collect(options: [.optionOnScreenOnly, .excludeDesktopElements], allowHidden: false)
+        // With Stage Manager or minimized/other-space windows, only 1 app is on-screen at a time.
+        // Fall back to all regular app windows, preferring exact MRU activation history first.
+        if pids.count < 2 {
+            let allWindowPIDs = collect(options: [.excludeDesktopElements], allowHidden: true)
+            let available = Set(allWindowPIDs)
+            for mru in preferredOrder where available.contains(mru) && !excluding.contains(mru) && !pids.contains(mru) {
+                pids.append(mru)
+            }
+            for pid in allWindowPIDs where !pids.contains(pid) {
+                pids.append(pid)
+            }
         }
         return pids
     }

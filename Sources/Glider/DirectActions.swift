@@ -370,7 +370,7 @@ extension Agent {
                 targetApp = resolved
             } else if let focus, let app = NSRunningApplication(processIdentifier: focus.pid) {
                 targetApp = app
-            } else if let firstPID = AX.recentVisibleAppPIDs(excluding: [myPID]).first,
+            } else if let firstPID = AX.recentVisibleAppPIDs(excluding: [myPID], preferredOrder: recentAppPIDs).first,
                 let app = NSRunningApplication(processIdentifier: firstPID)
             {
                 targetApp = app
@@ -401,7 +401,7 @@ extension Agent {
                 if let focus, focus.pid != myPID, let app = NSRunningApplication(processIdentifier: focus.pid) {
                     return app
                 }
-                if let pid = AX.recentVisibleAppPIDs(excluding: [myPID]).first {
+                if let pid = AX.recentVisibleAppPIDs(excluding: [myPID], preferredOrder: recentAppPIDs).first {
                     return NSRunningApplication(processIdentifier: pid)
                 }
                 return nil
@@ -428,7 +428,7 @@ extension Agent {
                 }
                 if let cur = initialFrontApp, cur.processIdentifier != r.processIdentifier {
                     leftApp = cur
-                } else if let otherPID = AX.recentVisibleAppPIDs(excluding: [myPID, r.processIdentifier]).first,
+                } else if let otherPID = AX.recentVisibleAppPIDs(excluding: [myPID, r.processIdentifier], preferredOrder: recentAppPIDs).first,
                     let other = NSRunningApplication(processIdentifier: otherPID)
                 {
                     leftApp = other
@@ -448,7 +448,7 @@ extension Agent {
                 }
                 if let cur = initialFrontApp, cur.processIdentifier != l.processIdentifier {
                     rightApp = cur
-                } else if let otherPID = AX.recentVisibleAppPIDs(excluding: [myPID, l.processIdentifier]).first,
+                } else if let otherPID = AX.recentVisibleAppPIDs(excluding: [myPID, l.processIdentifier], preferredOrder: recentAppPIDs).first,
                     let other = NSRunningApplication(processIdentifier: otherPID)
                 {
                     rightApp = other
@@ -462,7 +462,7 @@ extension Agent {
                 }
                 leftApp = l
             } else {
-                var pids = AX.recentVisibleAppPIDs(excluding: [myPID])
+                var pids = AX.recentVisibleAppPIDs(excluding: [myPID], preferredOrder: recentAppPIDs)
                 if let cur = initialFrontApp, !pids.contains(cur.processIdentifier) {
                     pids.insert(cur.processIdentifier, at: 0)
                 }
@@ -514,7 +514,7 @@ extension Agent {
                 targetApp = resolved
             } else if let focus, let app = NSRunningApplication(processIdentifier: focus.pid) {
                 targetApp = app
-            } else if let firstPID = AX.recentVisibleAppPIDs(excluding: [myPID]).first,
+            } else if let firstPID = AX.recentVisibleAppPIDs(excluding: [myPID], preferredOrder: recentAppPIDs).first,
                 let app = NSRunningApplication(processIdentifier: firstPID)
             {
                 targetApp = app
@@ -530,7 +530,7 @@ extension Agent {
             return "Minimized \(name)."
 
         case .swapSides:
-            let pids = AX.recentVisibleAppPIDs(excluding: [myPID])
+            let pids = AX.recentVisibleAppPIDs(excluding: [myPID], preferredOrder: recentAppPIDs)
             guard pids.count >= 2,
                 let appA = NSRunningApplication(processIdentifier: pids[0]),
                 let appB = NSRunningApplication(processIdentifier: pids[1])

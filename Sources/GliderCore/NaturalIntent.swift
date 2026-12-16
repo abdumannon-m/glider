@@ -519,6 +519,12 @@ public enum NaturalIntent: Equatable, Sendable {
             }
         }
 
+        // 2b. "half screen <app1> half screen <app2>" (and common speech mishearings "house screen" / "health screen"
+        //     strictly when paired with two known apps, e.g. "half screen telegram house screen cloud").
+        if let halfSplit = Self.parseHalfScreenSplit(trimmed) {
+            return halfSplit
+        }
+
         // 3. No-arg split view ("split view", "split screen", "side by side")
         switch low {
         case "split view", "split screen", "enter split view", "enter split screen",
@@ -609,6 +615,43 @@ public enum NaturalIntent: Equatable, Sendable {
 }
 
 extension NaturalIntent {
+    /// Parse "half screen Telegram half screen Claude" (and strict known-app mishearings like "house/health screen").
+    private static func parseHalfScreenSplit(_ phrase: String) -> WindowLayout? {
+        let norm = Request.normalize(phrase)
+        let markers = ["half screen", "house screen", "health screen"]
+        guard markers.contains(where: { norm.contains($0) }) else { return nil }
+        // Split on any marker phrase into segments.
+        var work = norm
+        for m in markers {
+            work = work.replacingOccurrences(of: m, with: "|")
+        }
+        let segments = work.split(separator: "|")
+            .map { String($0).trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        func knownApp(_ raw: String) -> String? {
+            var s = raw
+            for drop in ["and ", "with ", "the ", "on ", "left ", "right "] where s.hasPrefix(drop) {
+                s = String(s.dropFirst(drop.count)).trimmingCharacters(in: .whitespaces)
+            }
+            for trail in [" and", " with"] where s.hasSuffix(trail) {
+                s = String(s.dropLast(trail.count)).trimmingCharacters(in: .whitespaces)
+            }
+            if s == "cloud" { return "Claude" }
+            return resolveAppAlias(s)
+        }
+        if segments.count == 2,
+            let left = knownApp(segments[0]),
+            let right = knownApp(segments[1]),
+            left != right
+        {
+            return .split(left: left, right: right)
+        }
+        if segments.count == 1, norm.hasPrefix("half screen "), let app = knownApp(segments[0]) {
+            return .tile(.left, app: app)
+        }
+        return nil
+    }
+
     /// Only infer omitted conjunctions when both halves are known and there is exactly one reading.
     private static func spokenPair(_ phrase: String) -> WindowLayout? {
         let words = Request.normalize(phrase).split(separator: " ").map(String.init)

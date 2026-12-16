@@ -97,6 +97,8 @@ final class Agent: ObservableObject {
     private var currentCommandText = ""
     private var currentCommandSteps: [String] = []
     private var lastCommandContext: (command: String, at: TimeInterval, steps: [String])?
+    var recentAppPIDs: [pid_t] = []
+    private var appObserver: NSObjectProtocol?
     let overlay = Overlay()
     private let capturer = ScreenCapturer()
     private let hands = InputExecutor()
@@ -139,6 +141,29 @@ final class Agent: ObservableObject {
             UserDefaults.standard.set(true, forKey: "primeVision")
             UserDefaults.standard.set(true, forKey: "v06PrimeVisionMigrated")
             primeVision = true
+        }
+        if fixturePID == nil {
+            let myPID = ProcessInfo.processInfo.processIdentifier
+            if let front = NSWorkspace.shared.frontmostApplication,
+                front.activationPolicy == .regular, front.processIdentifier != myPID
+            {
+                recentAppPIDs = [front.processIdentifier]
+            }
+            appObserver = NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+            ) { [weak self] note in
+                guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                    app.activationPolicy == .regular,
+                    app.processIdentifier != myPID
+                else { return }
+                let pid = app.processIdentifier
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.recentAppPIDs.removeAll { $0 == pid }
+                    self.recentAppPIDs.insert(pid, at: 0)
+                    if self.recentAppPIDs.count > 12 { self.recentAppPIDs.removeLast() }
+                }
+            }
         }
         Task { [weak self] in
             await Task.detached(priority: .utility) { LocalVision.warm() }.value

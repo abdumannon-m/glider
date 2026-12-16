@@ -41,7 +41,7 @@ enum AX {
     static func exitFullScreenIfNeeded(pid: pid_t) -> Bool { false }
     @discardableResult static func minimizeWindow(pid: pid_t) -> Bool { true }
     @discardableResult static func setWindowFrame(pid: pid_t, frame: CGRect) -> Bool { true }
-    static func recentVisibleAppPIDs(excluding: Set<pid_t>) -> [pid_t] { [] }
+    static func recentVisibleAppPIDs(excluding: Set<pid_t>, preferredOrder: [pid_t] = []) -> [pid_t] { [] }
 }
 struct Focus {
     static var root:Node?

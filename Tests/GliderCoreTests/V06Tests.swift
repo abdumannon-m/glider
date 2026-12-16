@@ -134,5 +134,30 @@ final class V06Tests: XCTestCase {
         for _ in 0..<4 { XCTAssertFalse(noisyEP.observe(power: 0.00030, duration: 0.1, hasWords: true)) }
         XCTAssertTrue(noisyEP.observe(power: 0.00030, duration: 0.1, hasWords: true))
         XCTAssertTrue(noisyEP.ended)
+
+        // Half-screen split phrasings (including Apple Speech "house/health screen" mishearings)
+        XCTAssertEqual(
+            NaturalIntent("Half screen Telegram half screen Claude"),
+            .windowLayout(.split(left: "Telegram", right: "Claude")))
+        XCTAssertEqual(
+            NaturalIntent("Half screen telegram house screen cloud"),
+            .windowLayout(.split(left: "Telegram", right: "Claude")))
+        XCTAssertEqual(
+            NaturalIntent("House screen telegram house screen Claude"),
+            .windowLayout(.split(left: "Telegram", right: "Claude")))
+        XCTAssertEqual(
+            NaturalIntent("house screen telegram health screen Claude"),
+            .windowLayout(.split(left: "Telegram", right: "Claude")))
+        XCTAssertEqual(
+            NaturalIntent("half screen Telegram"),
+            .windowLayout(.tile(.left, app: "Telegram")))
+
+        // YouTube shortlist: video title must outrank "Go to channel ..." avatar button
+        let ytItems = [
+            ScreenElement(id: 1, label: "Go to channel GMHikaru", role: "button", rect: CGRect(x: 200, y: 406, width: 36, height: 36), fromAX: true),
+            ScreenElement(id: 2, label: "Hikaru Wins Insane Endgame 14 minutes", role: "link", rect: CGRect(x: 240, y: 380, width: 240, height: 40), fromAX: false),
+        ]
+        let ytPicks = ScreenMap.shortlist(ytItems, command: "open the video with Hikaru", bounds: CGRect(x: 0, y: 0, width: 1440, height: 900))
+        XCTAssertEqual(ytPicks.first?.id, 2)
     }
 }
