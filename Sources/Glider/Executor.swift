@@ -63,22 +63,36 @@ final class InputExecutor {
     }
 
     @MainActor func type(_ text: String, valid: () -> Bool) async throws {
-        // Send 1 character (or 1 surrogate pair) per keyDown/keyUp so AppKit, WebKit, and Electron/Chromium editors accept every character reliably.
+        // Send 1 character (or 1 surrogate pair) per keyDown/keyUp with clean flags so AppKit,
+        // WebKit (Safari), Telegram, and Electron/Chromium editors accept every character reliably.
         var units = Array(text.utf16)[...]
         while !units.isEmpty {
             guard valid() else { throw CancellationError() }
             let first = units[units.startIndex]
+            if first == 0x000A || first == 0x000D {
+                units = units.dropFirst(1)
+                press(KeyCombo(keyCode: 36))
+                try await Task.sleep(for: .milliseconds(8))
+                continue
+            }
+            if first == 0x0009 {
+                units = units.dropFirst(1)
+                press(KeyCombo(keyCode: 48))
+                try await Task.sleep(for: .milliseconds(8))
+                continue
+            }
             let size = ((0xD800...0xDBFF).contains(first) && units.count >= 2) ? 2 : 1
             let chunk = Array(units.prefix(size))
             units = units.dropFirst(size)
             for isDown in [true, false] {
                 let e = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: isDown)
+                e?.flags = []
                 chunk.withUnsafeBufferPointer {
                     e?.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: $0.baseAddress)
                 }
                 post(e)
             }
-            try await Task.sleep(for: .milliseconds(3))
+            try await Task.sleep(for: .milliseconds(6))
         }
     }
 

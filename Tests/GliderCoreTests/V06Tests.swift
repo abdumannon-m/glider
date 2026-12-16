@@ -91,4 +91,39 @@ final class V06Tests: XCTestCase {
         XCTAssertEqual(picks.first?.id, 1)
         XCTAssertEqual(picks[1].id, 2)
     }
+
+    func testSession165Regressions() {
+        // In-tab URL navigation ("Open YouTube in the tab" must not spawn a duplicate tab)
+        XCTAssertEqual(
+            NaturalIntent("Open YouTube in the tab"),
+            .openURL(URL(string: "https://www.youtube.com")!, label: "YouTube", inCurrentTab: true))
+        XCTAssertEqual(
+            NaturalIntent("open github.com in this tab"),
+            .openURL(URL(string: "https://github.com")!, label: "github.com", inCurrentTab: true))
+
+        // Natural fuzzy browser tab switching ("Switch to the cobble tab" -> Cobalt video tab)
+        XCTAssertEqual(NaturalIntent("Switch to the cobble tab"), .switchTab("cobble"))
+        XCTAssertEqual(NaturalIntent("open the YouTube tab"), .switchTab("YouTube"))
+        XCTAssertEqual(NaturalIntent("go back to the GitHub tab"), .switchTab("GitHub"))
+        XCTAssertEqual(
+            NaturalIntent.matchTab(
+                query: "cobble",
+                in: ["Start Page", "2026 Chevrolet Cobalt 1.5 AT - POV TEST DRIVE - YouTube", "Claude"]),
+            1)
+        XCTAssertEqual(
+            NaturalIntent.matchTab(query: "youtube", in: ["GitHub", "YouTube", "Gmail"]),
+            1)
+
+        // Real spoken window & navigation edge cases from session-20261216-184922
+        XCTAssertEqual(NaturalIntent("Make Telegram full screen"), .windowLayout(.tile(.maximize, app: "Telegram")))
+        XCTAssertEqual(NaturalIntent("Telegram full screen"), .windowLayout(.tile(.maximize, app: "Telegram")))
+        XCTAssertEqual(NaturalIntent("Make it full screen"), .windowLayout(.tile(.maximize, app: nil)))
+        XCTAssertEqual(NaturalIntent("Oh split screen with Claude"), .windowLayout(.split(left: nil, right: "Claude")))
+        XCTAssertEqual(NaturalIntent("split screen with the Claude code"), .windowLayout(.split(left: nil, right: "Claude")))
+        XCTAssertEqual(NaturalIntent("Go back to the previous YouTube page"), .browserNav(.back))
+
+        // Incomplete split command must never try to launch an app called "with"
+        XCTAssertNil(NaturalIntent("split screen with"))
+        XCTAssertNil(NaturalIntent("split view with"))
+    }
 }

@@ -109,6 +109,30 @@ enum AX {
     static func windowFrame(pid: pid_t) -> CGRect? {
         primaryWindow(pid: pid).flatMap(rect)
     }
+    static func windowTitle(pid: pid_t) -> String? {
+        primaryWindow(pid: pid).flatMap { text($0, "AXTitle") }
+    }
+    static func isEditableFocusedElement(pid: pid_t) -> Bool {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.15)
+        guard let el = element(app, "AXFocusedUIElement") ?? focusedElement() else { return false }
+        let role = text(el, "AXRole") ?? ""
+        let subrole = text(el, "AXSubrole") ?? ""
+        if role == "AXSecureTextField" || subrole == "AXSecureTextField" { return false }
+        if ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"].contains(role) || subrole == "AXSearchField" {
+            return true
+        }
+        // Web/Electron contentEditable boxes (e.g. Telegram, Claude, ChatGPT, Notion) often report AXGroup/AXWebArea
+        // with a valid AXSelectedTextRange or AXInsertionPointLineNumber.
+        if role == "AXGroup" || role == "AXWebArea" || role == "AXStaticText" {
+            if get(el, "AXInsertionPointLineNumber") != nil { return true }
+            var settable: DarwinBoolean = false
+            if AXUIElementIsAttributeSettable(el, "AXValue" as CFString, &settable) == .success && settable.boolValue {
+                return true
+            }
+        }
+        return false
+    }
     static func exitFullScreenIfNeeded(pid: pid_t) -> Bool {
         guard let win = primaryWindow(pid: pid) else { return false }
         if bool(win, "AXFullScreen") == true {

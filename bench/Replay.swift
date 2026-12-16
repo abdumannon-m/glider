@@ -36,6 +36,8 @@ enum AX {
     static func focusedElement()->Node? {focused}
     static func ownerBundle(_ node:Node)->String? {"app.glider.Test"}
     static func windowFrame(pid: pid_t) -> CGRect? { nil }
+    static func windowTitle(pid: pid_t) -> String? { nil }
+    static func isEditableFocusedElement(pid: pid_t) -> Bool { false }
     static func exitFullScreenIfNeeded(pid: pid_t) -> Bool { false }
     @discardableResult static func minimizeWindow(pid: pid_t) -> Bool { true }
     @discardableResult static func setWindowFrame(pid: pid_t, frame: CGRect) -> Bool { true }

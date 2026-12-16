@@ -156,6 +156,7 @@ public enum ScreenMap {
             "glider, ", "glider ", "all right, ", "all right ", "alright, ", "alright ",
             "okay, ", "okay ", "ok, ", "ok ", "no, ", "no ", "actually, ", "actually ",
             "wait, ", "wait ", "now, ", "now ", "so, ", "so ", "well, ", "well ",
+            "oh, ", "oh ", "uh, ", "uh ", "um, ", "um ",
             "please ", "can you ", "could you ", "would you ",
             "go ahead and ", "help me ", "just ",
         ]

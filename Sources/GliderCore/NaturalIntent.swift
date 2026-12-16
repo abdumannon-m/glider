@@ -24,7 +24,8 @@ public enum NaturalIntent: Equatable, Sendable {
     }
 
     case openApp(String, preferScreen: Bool = false)
-    case openURL(URL, label: String)
+    case openURL(URL, label: String, inCurrentTab: Bool = false)
+    case switchTab(String)
     case browserNav(BrowserNav)
     case scroll(dy: Int)
     case editKey(EditKey)
@@ -84,6 +85,7 @@ public enum NaturalIntent: Equatable, Sendable {
         "chatgpt": "ChatGPT",
         "codex": "Codex",
         "claude": "Claude",
+        "claude code": "Claude",
         "antigravity": "Antigravity",
         "gemini": "Antigravity",
         "anti gravity": "Antigravity",
@@ -180,7 +182,7 @@ public enum NaturalIntent: Equatable, Sendable {
             self = .browserNav(.nextTab); return
         case "previous tab", "last tab", "prev tab", "switch to previous tab":
             self = .browserNav(.previousTab); return
-        case "go back", "back", "previous page":
+        case "go back", "back", "previous page", "go back to previous page", "go back to the previous page":
             self = .browserNav(.back); return
         case "go forward", "forward", "next page":
             self = .browserNav(.forward); return
@@ -213,6 +215,39 @@ public enum NaturalIntent: Equatable, Sendable {
         default: break
         }
 
+        // "go back to the previous YouTube page" / "back to previous page"
+        if (bare.hasPrefix("go back to the previous ") || bare.hasPrefix("go back to previous ")
+            || bare.hasPrefix("back to the previous ") || bare.hasPrefix("back to previous "))
+            && bare.hasSuffix(" page")
+        {
+            self = .browserNav(.back)
+            return
+        }
+
+        // Natural browser tab switching: "switch to the cobalt tab", "open the YouTube tab", "go to the github tab"
+        // Skip "open X in this/the/a new tab" so those resolve as URL/link actions instead of tab switching.
+        let isInTabPhrase = [" in the tab", " in this tab", " in current tab", " in that tab", " in the current tab", " in a new tab", " in new tab"]
+            .contains { bare.hasSuffix($0) }
+        if bare.hasSuffix(" tab") && !isInTabPhrase {
+            for prefix in ["switch to ", "switch back to ", "open ", "go to ", "go back to ", "show "] where bare.hasPrefix(prefix) {
+                var q = String(stripped.dropFirst(prefix.count))
+                    .trimmingCharacters(in: CharacterSet(charactersIn: ".?! "))
+                if q.lowercased().hasSuffix(" tab") {
+                    q = String(q.dropLast(4)).trimmingCharacters(in: .whitespaces)
+                }
+                if q.lowercased().hasPrefix("the ") { q = String(q.dropFirst(4)).trimmingCharacters(in: .whitespaces) }
+                let ql = q.lowercased()
+                let reserved: Set<String> = [
+                    "", "a", "new", "a new", "next", "previous", "prev", "last", "closed", "this", "that",
+                    "current", "first", "second", "third", "browser",
+                ]
+                if !reserved.contains(ql), q.split(whereSeparator: \.isWhitespace).count <= 4 {
+                    self = .switchTab(q)
+                    return
+                }
+            }
+        }
+
         // Web searches: "search google for ...", "google ...", "search youtube for ..."
         for (prefix, base, label) in [
             ("search google for ", "https://www.google.com/search?q=", "Google"),
@@ -231,10 +266,17 @@ public enum NaturalIntent: Equatable, Sendable {
             return
         }
 
-        // Open / go to app or site: "open Chrome", "go to youtube.com", "switch to Slack"
+        // Open / go to app or site: "open Chrome", "go to youtube.com", "switch to Slack", "open YouTube in the tab"
         for prefix in ["open ", "go to ", "goto ", "switch to ", "switch back to ", "go back to ", "start ", "show "] where lower.hasPrefix(prefix) {
             var target = String(stripped.dropFirst(prefix.count))
                 .trimmingCharacters(in: CharacterSet(charactersIn: ".?! "))
+            var inCurrentTab = false
+            for tabHint in [" in this tab", " in the tab", " in current tab", " in that tab", " in the current tab", " here"]
+            where target.lowercased().hasSuffix(tabHint) {
+                target = String(target.dropLast(tabHint.count)).trimmingCharacters(in: .whitespaces)
+                inCurrentTab = true
+                break
+            }
             let hadLeadingThe = target.lowercased().hasPrefix("the ")
             if hadLeadingThe { target = String(target.dropFirst(4)) }
             let explicitApp = target.lowercased().hasSuffix(" app") || prefix == "switch to " || prefix == "switch back to " || prefix == "start "
@@ -248,15 +290,15 @@ public enum NaturalIntent: Equatable, Sendable {
             if prefix == "open " && (key.hasPrefix("my ") || key.hasPrefix("email ") || key.hasPrefix("message ")) {
                 return nil
             }
-            // Known app aliases first when the user says "open/switch to/start/show"
-            if prefix != "go to " && prefix != "goto ", let app = Self.appAliases[key] {
+            // Known app aliases first when the user says "open/switch to/start/show" (unless they asked for a browser tab)
+            if !inCurrentTab, prefix != "go to " && prefix != "goto ", let app = Self.appAliases[key] {
                 let preferScreen = !explicitApp && (hadLeadingThe || Self.uiAmbiguousApps.contains(app))
                 self = .openApp(app, preferScreen: preferScreen)
                 return
             }
-            // Known site aliases ("open youtube", "go to gmail", "go to github")
+            // Known site aliases ("open youtube", "open youtube in the tab", "go to gmail", "go to github")
             if let (urlString, label) = Self.siteAliases[key], let url = URL(string: urlString) {
-                self = .openURL(url, label: label)
+                self = .openURL(url, label: label, inCurrentTab: inCurrentTab)
                 return
             }
             // Bare domain name ("go to openai.com", "open news.ycombinator.com")
@@ -273,7 +315,7 @@ public enum NaturalIntent: Equatable, Sendable {
                     url.scheme == "https", url.user == nil, url.password == nil, let host = url.host,
                     host.contains(".")
                 {
-                    self = .openURL(url, label: host)
+                    self = .openURL(url, label: host, inCurrentTab: inCurrentTab)
                     return
                 }
             }
@@ -326,6 +368,7 @@ public enum NaturalIntent: Equatable, Sendable {
             "click", "type", "write", "search", "find", "send", "scroll", "delete", "close",
             "left", "right", "top", "bottom", "half", "split", "view", "screen", "side",
             "file", "folder", "bill", "them", "both", "all",
+            "with", "and", "to", "for", "of", "in", "on", "at", "the", "a", "an", "my",
         ]
         if words.contains(where: { forbidden.contains($0) }) { return (false, nil) }
         return (true, s)
@@ -371,8 +414,8 @@ public enum NaturalIntent: Equatable, Sendable {
             return (.bottom, nil)
         case "maximize", "maximize window", "maximize this", "maximize this window", "maximize the window",
             "maximise", "maximise window", "fill screen", "fill the screen", "full screen", "fullscreen",
-            "make full screen", "make this full screen", "make window full screen", "make the window full screen",
-            "expand window", "expand this window", "full width":
+            "make full screen", "make it full screen", "make this full screen", "make window full screen",
+            "make the window full screen", "expand window", "expand this window", "full width":
             return (.maximize, nil)
         case "center window", "center this", "center this window", "center the window", "center screen",
             "centre window", "centre this":
@@ -381,13 +424,21 @@ public enum NaturalIntent: Equatable, Sendable {
             break
         }
 
-        // Maximize / center a named app ("maximize Chrome", "center Telegram")
+        // Maximize / center a named app ("maximize Chrome", "make Telegram full screen", "Telegram full screen")
         for (prefix, region) in [
             ("maximize ", TileRegion.maximize), ("maximise ", .maximize),
             ("center ", .center), ("centre ", .center),
         ] where low.hasPrefix(prefix) {
             let parsed = parseAppTarget(String(s.dropFirst(prefix.count)))
             if parsed.isValid { return (region, parsed.app) }
+        }
+        for suffix in [" full screen", " fullscreen"] where low.hasSuffix(suffix) {
+            var target = String(s.dropLast(suffix.count)).trimmingCharacters(in: .whitespaces)
+            if target.lowercased().hasPrefix("make ") {
+                target = String(target.dropFirst(5)).trimmingCharacters(in: .whitespaces)
+            }
+            let parsed = parseAppTarget(target)
+            if parsed.isValid { return (.maximize, parsed.app) }
         }
 
         // Named-app directional tiling: "put Chrome on the left", "move Telegram to the right", "snap Safari left"
@@ -596,5 +647,74 @@ extension NaturalIntent {
             }
         }
         return answers.count == 1 ? answers[0] : nil
+    }
+
+    /// Match a spoken tab query ("youtube", "cobalt", or slight speech typo "cobble") against browser tab titles.
+    public static func matchTab(query: String, in titles: [String]) -> Int? {
+        let q = Request.normalize(query)
+        guard !q.isEmpty else { return nil }
+        let normTitles = titles.map(Request.normalize)
+        // 1. Exact match
+        let exact = normTitles.indices.filter { normTitles[$0] == q }
+        if exact.count == 1 { return exact[0] }
+        // 2. Direct substring match
+        let sub = normTitles.indices.filter { normTitles[$0].contains(q) }
+        if sub.count == 1 { return sub[0] }
+        // 3. Token overlap (all query tokens present in title)
+        let qWords = q.split(separator: " ").map(String.init).filter { $0.count >= 2 }
+        if !qWords.isEmpty {
+            let allPresent = normTitles.indices.filter { idx in
+                let tWords = Set(normTitles[idx].split(separator: " ").map(String.init))
+                return qWords.allSatisfy { qw in tWords.contains(where: { $0 == qw || $0.hasPrefix(qw) }) }
+            }
+            if allPresent.count == 1 { return allPresent[0] }
+            // 4. Fuzzy single-word/short-query edit-distance match for speech mishearings ("cobble" -> "cobalt")
+            func editDistance(_ a: [Character], _ b: [Character]) -> Int {
+                if abs(a.count - b.count) > 2 { return 3 }
+                var prev = Array(0...b.count)
+                for i in 1...a.count {
+                    var curr = [i] + Array(repeating: 0, count: b.count)
+                    for j in 1...b.count {
+                        let cost = a[i - 1] == b[j - 1] ? 0 : 1
+                        curr[j] = min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost)
+                    }
+                    prev = curr
+                }
+                return prev[b.count]
+            }
+            var bestIdx: Int?
+            var bestDist = Int.max
+            var tied = false
+            for idx in normTitles.indices {
+                let tWords = normTitles[idx].split(separator: " ").map(String.init).filter { $0.count >= 4 }
+                var score = 0
+                var matchedAll = true
+                for qw in qWords {
+                    guard qw.count >= 4 else { matchedAll = false; break }
+                    let qChars = Array(qw)
+                    let maxAllowed = qw.count >= 6 ? 2 : 1
+                    var minD = Int.max
+                    for tw in tWords {
+                        let d = editDistance(qChars, Array(tw))
+                        if d < minD { minD = d }
+                    }
+                    if minD <= maxAllowed { score += minD } else { matchedAll = false; break }
+                }
+                if matchedAll {
+                    if score < bestDist {
+                        bestDist = score; bestIdx = idx; tied = false
+                    } else if score == bestDist {
+                        tied = true
+                    }
+                }
+            }
+            if !tied, let bestIdx { return bestIdx }
+        }
+        // If multiple tabs matched substring (e.g. two YouTube tabs), prefer the one whose title starts with q or the first match.
+        if !sub.isEmpty {
+            if let starts = sub.first(where: { normTitles[$0].hasPrefix(q) }) { return starts }
+            return sub[0]
+        }
+        return nil
     }
 }

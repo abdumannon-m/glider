@@ -72,7 +72,7 @@ extension Agent {
             }
             return "Launching \(name)…"
 
-        case .openURL(let url, let label):
+        case .openURL(let url, let label, let inCurrentTab):
             if strictConfirmations {
                 try await review("Open \(label)?", token)
                 try check(token)
@@ -80,10 +80,68 @@ extension Agent {
             windowIndex.reset()
             phase = .acting
             times.mark(.dispatch)
+            // When already inside a supported browser on a blank/Start Page tab (or when the user explicitly
+            // asked "in this tab" / "in the tab"), navigate the current tab directly instead of spawning another tab!
+            if let focus, permissions.control, Self.browserIDs.contains(focus.bundle) {
+                let title = (AX.windowTitle(pid: focus.pid) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                let isBlankTab = title.isEmpty || [
+                    "start page", "new tab", "untitled", "favorites", "speed dial",
+                    "safari", "google chrome", "arc", "brave", "firefox", "microsoft edge",
+                ].contains(title) || title.hasPrefix("start page") || title.hasPrefix("new tab")
+                if inCurrentTab || isBlankTab {
+                    let hands = InputExecutor()
+                    hands.press(try KeyCombo.parse("cmd+l"))
+                    try await Task.sleep(for: .milliseconds(90))
+                    try check(token)
+                    try await hands.type(url.absoluteString) { [weak self] in
+                        guard let self else { return false }
+                        return (try? self.check(token)) != nil && !Task.isCancelled
+                    }
+                    try await Task.sleep(for: .milliseconds(35))
+                    try check(token)
+                    hands.press(KeyCombo(keyCode: 36))
+                    recorder.recordRoute("exec", detail: "Navigate current tab · \(label)")
+                    times.mark(.verified)
+                    completed += 1
+                    return "Opened \(label)."
+                }
+            }
             guard NSWorkspace.shared.open(url) else { return "Couldn’t open \(label)." }
             times.mark(.verified)
             completed += 1
             return "Opened \(label)."
+
+        case .switchTab(let query):
+            guard let focus, permissions.control, Self.browserIDs.contains(focus.bundle) else {
+                return "Focus a browser first to switch tabs."
+            }
+            let idx = await Task.detached { ControlIndex.scan(focus, scope: .browser) }.value
+            try check(token)
+            times.mark(.controls)
+            let tabs = idx.controls.filter { $0.item.role == .tab }
+            guard !tabs.isEmpty,
+                let hitIdx = NaturalIntent.matchTab(query: query, in: tabs.map { $0.item.label })
+            else {
+                return "Couldn’t find a tab matching “\(query)”."
+            }
+            let tab = tabs[hitIdx]
+            phase = .acting
+            windowIndex.reset()
+            times.mark(.dispatch)
+            recorder.recordRoute("exec", detail: "Switch tab · \(tab.item.label)")
+            if tab.operation(.press) == .press && tab.perform(.press) == .success {
+                times.mark(.verified)
+                completed += 1
+                return "Switched to \(tab.item.label)."
+            }
+            let hands = InputExecutor()
+            try await hands.click(at: tab.item.center, button: .left, count: 1) { [weak self] in
+                guard let self else { return false }
+                return (try? self.check(token)) != nil && !Task.isCancelled
+            }
+            times.mark(.verified)
+            completed += 1
+            return "Switched to \(tab.item.label)."
 
         case .browserNav(let nav):
             let zoomOnly = (nav == .zoomIn || nav == .zoomOut || nav == .resetZoom)

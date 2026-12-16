@@ -466,8 +466,11 @@ final class Agent: ObservableObject {
                             self.stop(reason: "Stopped.")
                             return
                         }
-                        guard !clean.isEmpty else {
-                            self.recorder.abortDictation(reason: "No speech recognized.")
+                        let ignoreNoise: Set<String> = [
+                            "", "oh", "uh", "um", "ah", "hmm", "hm", "huh", "mm", "mhm", "what", "a", "the",
+                        ]
+                        guard !clean.isEmpty, !ignoreNoise.contains(lowerClean) else {
+                            self.recorder.abortDictation(reason: clean.isEmpty ? "No speech recognized." : "Ignored filler noise.")
                             self.cancelWork()
                             if self.isOn && self.micOn && self.continuousVoice && self.permissions.mic {
                                 self.resumeDictation = Task { [weak self] in
@@ -598,7 +601,35 @@ final class Agent: ObservableObject {
         if let fixturePID {
             guard let focus, focus.pid == fixturePID, mode == .local else { throw CancellationError() }
         }
-        guard expectedFocus?.valid() != false else { throw CancellationError() }
+        if strictConfirmations {
+            guard expectedFocus?.valid() != false else { throw CancellationError() }
+        }
+        // Direct instant typing when an editable non-password text field is already focused ("type hello", "write good morning and send").
+        if fixturePID == nil, !strictConfirmations, permissions.control, let focus,
+            let directType = Self.parseDirectTypeCommand(text),
+            AX.isEditableFocusedElement(pid: focus.pid)
+        {
+            recorder.recordRoute("local_type", detail: "Type “\(SessionRedactor.sanitize(directType.text))”")
+            phase = .acting
+            times.mark(.dispatch)
+            try await hands.type(directType.text) { [weak self] in
+                guard let self, self.turn.accepts(token), !Task.isCancelled else { return false }
+                if let cur = AX.focusedElement(),
+                    AX.text(cur, "AXSubrole") == "AXSecureTextField" || AX.text(cur, "AXRole") == "AXSecureTextField"
+                {
+                    return false
+                }
+                return NSWorkspace.shared.frontmostApplication?.processIdentifier == focus.pid
+            }
+            if directType.submit {
+                try await Task.sleep(for: .milliseconds(35))
+                try check(token)
+                hands.press(KeyCombo(keyCode: 36))
+            }
+            times.mark(.verified)
+            completed += 1
+            return directType.submit ? "Typed and sent." : "Typed “\(directType.text)”."
+        }
         if fixturePID == nil, let intent = NaturalIntent(text) {
             // If an ambiguous name like "Messages" or "Settings" is visible on the active screen
             // (e.g. left sidebar/navbar in Safari/Chrome/web apps), click the on-screen item instead of launching a separate Mac app.
@@ -810,7 +841,8 @@ final class Agent: ObservableObject {
                 : "Add an OpenAI API key in Settings for multi-step screen tasks, or try “open Chrome”, “go to YouTube”, or clicking a button."
         }
         guard permissions.screen else { return "Turn on Screen Recording in Settings to see the screen." }
-        if fixturePID == nil, !strictConfirmations, !preferDetail, let snap = warmSnap,
+        let preferScreenshot = Self.needsVisualScreenshot(for: text)
+        if fixturePID == nil, !strictConfirmations, !preferDetail, !preferScreenshot, let snap = warmSnap,
             snap.elements.count >= 4 || !runningAppNames().isEmpty
         {
             if let reply = try await screenMapLoop(key, text, snap, focus, token) {
@@ -885,6 +917,40 @@ final class Agent: ObservableObject {
     private struct ParsedScreenMapStep {
         let action: ScreenMapAction
         let done: Bool
+    }
+
+    private static func parseDirectTypeCommand(_ raw: String) -> (text: String, submit: Bool)? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+        let prefixes = ["type ", "write ", "type in "]
+        guard let prefix = prefixes.first(where: { lower.hasPrefix($0) }) else { return nil }
+        var body = String(trimmed.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !body.isEmpty, body.count <= 400 else { return nil }
+        // Don't hijack "type hello into the search box" or "type ... in chat" — let screenMap focus that target first.
+        let bodyLow = body.lowercased()
+        if bodyLow.contains(" into ") || bodyLow.contains(" in the ") { return nil }
+        var submit = false
+        for suffix in [" and send", " and press enter", " and hit enter", " and press return", " then send", " then enter"]
+        where bodyLow.hasSuffix(suffix) {
+            body = String(body.dropLast(suffix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            submit = true
+            break
+        }
+        guard !body.isEmpty else { return nil }
+        return (body, submit)
+    }
+
+    /// True when the user describes a visual appearance or grid position (e.g. "green car", "third video", "middle")
+    /// that text-only OCR labels cannot see reliably, so Glider should jump straight to screenshot vision.
+    private static func needsVisualScreenshot(for text: String) -> Bool {
+        let lower = " " + text.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: " .?!")) + " "
+        let visualPhrases = [
+            " first video", " second video", " third video", " fourth video", " fifth video",
+            " in the middle", " on the left", " on the right", " top left", " top right",
+            " bottom left", " bottom right", " thumbnail", " icon",
+            " green ", " blue ", " red ", " yellow ", " orange ", " purple ", " pink ", " white ", " black ", " silver ", " gold ",
+        ]
+        return visualPhrases.contains(where: { lower.contains($0) })
     }
 
     private func runningAppNames() -> [String] {
@@ -1086,6 +1152,18 @@ final class Agent: ObservableObject {
                 }
                 switch step.action {
                 case .native(let nativeIntent, let label):
+                    // Guard against the model calling open_app for the app that is ALREADY frontmost
+                    // when the user didn't even mention switching to that app (e.g. "open the third video" -> "Open Safari").
+                    if case .openApp(let appName, _) = nativeIntent,
+                        let curPID = focus?.pid,
+                        let curApp = NSRunningApplication(processIdentifier: curPID),
+                        let curName = curApp.localizedName,
+                        curName.caseInsensitiveCompare(appName) == .orderedSame,
+                        !text.lowercased().contains(appName.lowercased())
+                    {
+                        log("Ignored redundant open_app(\(appName)); escalating to screenshot")
+                        return history.isEmpty ? nil : lastMessage
+                    }
                     recorder.recordRoute("action", detail: "Native · \(label)")
                     let msg = try await natural(nativeIntent, focus, token)
                     lastMessage = msg
@@ -1367,7 +1445,10 @@ final class Agent: ObservableObject {
         _ token: UInt64
     ) async throws -> Effect {
         try check(token)
-        guard let pinned = focus, pinned.valid(), frame.display == pinned.display else { throw CancellationError() }
+        if strictConfirmations {
+            guard let pinned = focus, pinned.valid(), frame.display == pinned.display else { throw CancellationError() }
+        }
+        let targetPID = focus?.pid
         let point: CGPoint? = call.action.point.map { x, y in
             let a = frame.mapping.toScreen(imageX: floor(x), imageY: floor(y))
             return CGPoint(x: a.x, y: a.y)
@@ -1413,16 +1494,21 @@ final class Agent: ObservableObject {
         _ = try await approve(reviewed, label, targetBundle, focus, token)
         try check(token)
         func valid() -> Bool {
-            guard turn.accepts(token), !Task.isCancelled, pinned.valid() else { return false }
+            guard turn.accepts(token), !Task.isCancelled else { return false }
             if strictConfirmations {
                 guard let focus, focus.valid(), let before else { return false }
                 let hit = point.map { focus.hit($0) } ?? AX.element(focus.app, "AXFocusedUIElement")
                 guard let hit, CFEqual(hit, before), AX.title(hit) == label else { return false }
                 return true
             }
-            if keyboard, let before {
-                guard let current = AX.element(pinned.app, "AXFocusedUIElement"), CFEqual(current, before)
-                else { return false }
+            // In live non-strict mode, never abort mid-word just because an autocomplete popup or DOM re-render
+            // swapped AX node wrappers, or because the mouse is on a second monitor. Only stop if the user
+            // switched apps away during typing or focus entered a password field.
+            if keyboard, let targetPID,
+                let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+                frontPID != targetPID
+            {
+                return false
             }
             if let cur = point.map({ AX.hit($0) }) ?? AX.focusedElement(),
                 AX.text(cur, "AXSubrole") == "AXSecureTextField" || AX.text(cur, "AXRole") == "AXSecureTextField"
@@ -1432,7 +1518,7 @@ final class Agent: ObservableObject {
             return true
         }
         guard valid() else { throw CancellationError() }
-        if click || (strictConfirmations && (keyboard || call.modelSaysRisky)) {
+        if strictConfirmations && (click || keyboard || call.modelSaysRisky) {
             let now = try await capturer.capture(fresh: true).crop(fullScreen ? nil : focus?.bounds)
             try check(token)
             guard valid(), frame.mapping == now.mapping,
@@ -1490,7 +1576,9 @@ final class Agent: ObservableObject {
         if !strictConfirmations {
             switch call.action {
             case .click, .typeText, .pressKeys, .scroll:
-                return Effect(message: "Action sent. No visible change to verify.", observe: false)
+                // Clicking an empty text field or triggering a web page load often changes <0.3% pixels
+                // in the first 265 ms; always allow multi-step workflows (click -> type -> return) to continue.
+                return Effect(message: "Done.", observe: true)
             default:
                 break
             }
