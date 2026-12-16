@@ -17,10 +17,10 @@ public struct QuickIntent: Equatable, Sendable {
 /// Time since the most recent voiced audio sample, independent of partial transcript timing.
 public struct SpeechEndpoint:Sendable {
     public static let contextStrings = [
-            "Glider", "Antigravity", "Gemini", "Claude", "Claude code", "Chrome", "Safari", "Telegram",
-            "YouTube", "YouTube tab", "Safari tab", "Finder", "Gmail", "Sheets",
-            "Notion", "Slack", "VS Code", "Terminal", "Settings", "chat", "folder", "sidebar",
-            "tab", "new tab", "in this tab", "checkbox", "Name Box", "switch to tab",
+            "Glider", "Antigravity", "Gemini", "Claude", "Claude code", "OpenAI", "ChatGPT",
+            "Chrome", "Safari", "Telegram", "YouTube", "YouTube tab", "Safari tab", "Finder", "Gmail", "Sheets",
+            "Notion", "Slack", "VS Code", "Terminal", "Settings", "Compose", "Subject", "email", "poem",
+            "chat", "folder", "sidebar", "tab", "new tab", "in this tab", "checkbox", "Name Box", "switch to tab",
             "split view", "split screen", "side by side", "snap left", "snap right",
             "left half", "right half", "maximize", "center window", "swap sides",
             "type hello", "Saved Messages", "Cobalt",

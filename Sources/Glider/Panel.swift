@@ -16,6 +16,8 @@ final class PanelUIState: ObservableObject {
     @Published var settingsOpen = false
     /// The part of the panel that is actually drawn, in window coordinates (top-left origin).
     var hitRect: CGRect = .zero
+    /// The island itself. Only hovering here opens the card; the pill and reply bubble just take clicks.
+    var hoverRect: CGRect = .zero
     var onHitRectChange: (() -> Void)?
     private var collapseTask: Task<Void, Never>?
 
@@ -99,14 +101,17 @@ final class PanelController {
     /// Takes clicks only over the drawn part, and opens or closes the drawer on hover.
     private func trackPointer() {
         guard panel.isVisible else { return }
-        let r = uiState.hitRect
-        guard r.width > 0 else { return }
+        let hit = uiState.hitRect
+        guard hit.width > 0 else { return }
         let f = panel.frame
-        let drawn = CGRect(x: f.minX + r.minX, y: f.maxY - r.maxY, width: r.width, height: r.height)
-            .insetBy(dx: -4, dy: -4)
-        let inside = drawn.contains(NSEvent.mouseLocation)
+        func onScreen(_ r: CGRect) -> CGRect {
+            CGRect(x: f.minX + r.minX, y: f.maxY - r.maxY, width: r.width, height: r.height).insetBy(dx: -4, dy: -4)
+        }
+        let p = NSEvent.mouseLocation
+        let inside = onScreen(hit).contains(p)
         if panel.ignoresMouseEvents == inside { panel.ignoresMouseEvents = !inside }
-        uiState.setHovering(inside)
+        let hover = uiState.hoverRect.width > 0 ? uiState.hoverRect : hit
+        uiState.setHovering(onScreen(hover).contains(p))
     }
 }
 
@@ -122,6 +127,8 @@ struct PanelView: View {
     }()
 
     @State private var askedAt = Date()
+    @State private var replyShown = false
+    @State private var replyTimer: Task<Void, Never>?
 
     private var isVoiceLive: Bool {
         agent.dictating || (agent.mode == .live && agent.isOn && agent.phase == .listening && agent.micOn)
@@ -177,13 +184,125 @@ struct PanelView: View {
          isWorking ? 1 : 0, isVoiceLive ? 1 : 0]
     }
 
+    // MARK: Listening / working pill and the reply bubble (shown while the card is closed)
+
+    private enum PillKind: Equatable { case listening, thinking, working }
+
+    private var pillKind: PillKind? {
+        guard !isExpanded, agent.pending == nil else { return nil }
+        if agent.dictating || isVoiceLive { return .listening }
+        switch agent.phase {
+        case .connecting, .thinking: return .thinking
+        case .acting: return .working
+        default: return nil
+        }
+    }
+
+    private var showReplyBubble: Bool {
+        replyShown && !agent.reply.isEmpty && !isExpanded && agent.pending == nil && !agent.dictating
+    }
+
+    private var popIn: AnyTransition {
+        if reduceMotion { return .opacity }
+        return .asymmetric(
+            insertion: .opacity.combined(with: .scale(scale: 0.82, anchor: .top)).combined(with: .offset(y: -8)),
+            removal: .opacity.combined(with: .scale(scale: 0.92, anchor: .top)))
+    }
+
+    /// Shows the reply, then lets it fade after enough time to read it.
+    private func presentReply(_ text: String) {
+        replyTimer?.cancel()
+        guard !text.isEmpty else { replyShown = false; return }
+        replyShown = true
+        let words = Double(text.split(separator: " ").count)
+        replyTimer = Task {
+            try? await Task.sleep(for: .seconds(min(15, 4 + words * 0.35)))
+            if !Task.isCancelled { replyShown = false }
+        }
+    }
+
+    private var statusPill: some View {
+        HStack(spacing: 8) {
+            if pillKind == .listening {
+                MicBars(level: CGFloat(min(1, agent.micLevel)), still: reduceMotion)
+            } else {
+                BusyDots(still: reduceMotion)
+            }
+            Text(pillKind == .listening ? "Listening" : pillKind == .thinking ? "Thinking" : "Working")
+                .font(.system(size: 13, weight: .semibold))
+                .contentTransition(.opacity)
+            Button(action: { agent.stop(reason: "") }) {
+                Circle()
+                    .fill(.primary)
+                    .frame(width: 20, height: 20)
+                    .overlay(RoundedRectangle(cornerRadius: 1.5, style: .continuous).fill(.background).frame(width: 7, height: 7))
+            }
+            .buttonStyle(OrbPressStyle())
+            .help("Stop (or press Esc twice)")
+            .accessibilityLabel("Stop")
+        }
+        .padding(.leading, 12)
+        .padding(.trailing, 6)
+        .padding(.top, 10)          // part of the pill tucks under the logo ring
+        .padding(.bottom, 6)
+        .background(Capsule().fill(.ultraThickMaterial).shadow(color: .black.opacity(0.25), radius: 10, y: 4))
+        .overlay(Capsule().strokeBorder(.white.opacity(0.12), lineWidth: 1))
+        .accessibilityElement(children: .contain)
+    }
+
+    private var replyBubble: some View {
+        let font = NSFont.systemFont(ofSize: 15, weight: .medium)
+        let natural = (agent.reply as NSString).size(withAttributes: [.font: font]).width
+        let width = min(320, ceil(natural) + 2)
+        let ink = Color.black.opacity(0.88)
+        return VStack(spacing: 3) {
+            Circle().fill(ink).frame(width: 9, height: 9)      // a little tail pointing back at Glider
+            Text(agent.reply)
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(.white)
+                .lineLimit(8)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(width: width, alignment: .leading)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(ink))
+                .shadow(color: .black.opacity(0.22), radius: 12, y: 5)
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { replyShown = false }
+        .help("Click to dismiss")
+        .accessibilityLabel("Glider says: \(agent.reply)")
+    }
+
     var body: some View {
-        island
+        VStack(spacing: 0) {
+            island
+                .background(GeometryReader { g in
+                    Color.clear
+                        .onAppear { uiState.hoverRect = g.frame(in: .global) }
+                        .onChange(of: g.frame(in: .global)) { _, r in uiState.hoverRect = r }
+                })
+                .zIndex(2)
+            if pillKind != nil {
+                statusPill
+                    .padding(.top, -8)
+                    .transition(popIn)
+                    .zIndex(1)
+            }
+            if showReplyBubble {
+                replyBubble
+                    .padding(.top, 6)
+                    .transition(popIn)
+            }
+        }
             .background(GeometryReader { g in
                 Color.clear
                     .onAppear { reportDrawn(g.frame(in: .global)) }
                     .onChange(of: g.frame(in: .global)) { _, r in reportDrawn(r) }
             })
+            .animation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.8), value: pillKind)
+            .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.82), value: showReplyBubble)
+            .onChange(of: agent.reply) { _, r in presentReply(r) }
             .padding(.top, 8)
             .frame(width: PanelController.canvas.width, height: PanelController.canvas.height, alignment: .top)
             .animation(isExpanded ? openMotion : closeMotion, value: isExpanded)
@@ -517,6 +636,49 @@ private struct LiveEdge<S: InsettableShape>: View {
         }
         .opacity(active ? 1 : 0)
         .allowsHitTesting(false)
+    }
+}
+
+/// Four bars that follow the microphone level.
+private struct MicBars: View {
+    let level: CGFloat
+    let still: Bool
+    var body: some View {
+        HStack(spacing: 2.5) {
+            ForEach(0..<4, id: \.self) { i in
+                let shape: [CGFloat] = [0.55, 1, 0.75, 0.45]
+                let h = still ? 0.5 : max(0.22, min(1, level * 1.4) * shape[i])
+                Capsule()
+                    .fill(.primary)
+                    .frame(width: 3, height: 16)
+                    .scaleEffect(x: 1, y: h, anchor: .center)
+            }
+        }
+        .frame(height: 16)
+        .animation(.smooth(duration: 0.09), value: level)
+        .accessibilityHidden(true)
+    }
+}
+
+/// Three dots that ripple while Glider thinks or works.
+private struct BusyDots: View {
+    let still: Bool
+    var body: some View {
+        TimelineView(.animation(minimumInterval: nil, paused: still)) { ctx in
+            let t = ctx.date.timeIntervalSinceReferenceDate
+            HStack(spacing: 3.5) {
+                ForEach(0..<3, id: \.self) { i in
+                    let wave = still ? 0.6 : 0.5 + 0.5 * sin(t * 6 - Double(i) * 0.9)
+                    Circle()
+                        .fill(.primary)
+                        .frame(width: 5, height: 5)
+                        .opacity(0.35 + 0.65 * wave)
+                        .scaleEffect(0.75 + 0.3 * wave)
+                }
+            }
+        }
+        .frame(height: 16)
+        .accessibilityHidden(true)
     }
 }
 

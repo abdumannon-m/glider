@@ -228,7 +228,10 @@ enum Router {
             - NEVER ECHO COMMANDS: NEVER type the user's command or instructions into a chat/text box unless the user explicitly asked to type or send that specific text!
             - CRITICAL ACCURACY RULE: ONLY click an item if its label clearly matches what the user asked for. NEVER guess a different chat, file, folder, or tab. NEVER click "New conversation" or "New chat" unless explicitly requested.
             - ONE-SHOT SPEED RULE: For single-step commands (like "open the keys", "open Dashboard", "go back to main", "click Resources", "play the Mr Robot video"), set `done=true` on the tool call so Glider acts ONCE and finishes immediately without thinking again!
-            - BATCHING FOR TYPING & SENDING: Whenever the user asks to type, write, search, or message (e.g. "type hello", "text Azizbek hello", "search for cats"), ALWAYS emit `click_element` on the input box (done=false), AND `type_text` (done=false if sending/searching, else done=true), AND `press_keys` "return" (done=true, only if sending/searching) together in the SAME response!
+            - BATCHING FOR TYPING & DRAFTING: Whenever the user asks to type, write, draft (e.g. an email, poem, message, reply, or search query):
+              * If the target input box is NOT already clicked in `Previous steps`, emit `click_element` on the input box (done=false) AND `type_text` with the full requested text (done=false if sending/searching, else done=true) in the SAME response!
+              * If `Previous steps` ALREADY clicked the input box, do NOT click it again — emit `type_text` directly!
+              * When asked to compose content (e.g. "write a small poem", "write an email about X"), generate the full actual text directly inside `type_text`!
             - NEVER click the same label or coordinates that are already listed in `Previous steps`. If the requested section was already clicked in `Previous steps`, move on to the next remaining step or reply briefly with NO tool calls.
             - If the requested item or text box is NOT clearly present in the visible list and cannot be solved with native tools, output ONLY `NEED_SCREENSHOT` with NO tool calls.
             - \(confirmRule)
@@ -239,9 +242,9 @@ enum Router {
             input: [["type": "input_text", "text": prompt]],
             instructions: instructions,
             tools: screenMapTools(),
-            maxTokens: 200,
+            maxTokens: 900,
             parallelTools: batch,
-            promptCacheKey: "glider-screenmap-v2-\(fullAccess ? "fast" : "safe")")
+            promptCacheKey: "glider-screenmap-v3-\(fullAccess ? "fast" : "safe")")
     }
 
     static func vision(
@@ -275,7 +278,7 @@ enum Router {
                     : "")
                 + "\nUse only pixel coordinates of the provided image. \(batchNote) You can open apps with Spotlight (press_keys cmd+space, then type_text, then return) or click visible UI directly. Never repeat an action whose outcome is unclear.",
             tools: Tools.definitions(imageWidth: m.imageWidth, imageHeight: m.imageHeight),
-            maxTokens: 280,
+            maxTokens: 800,
             parallelTools: batch)
     }
 }

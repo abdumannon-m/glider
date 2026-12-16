@@ -39,6 +39,7 @@ final class Agent: ObservableObject {
 
     @Published var phase: Phase = .idle
     @Published var said = ""  // what Glider is saying right now
+    @Published var reply = ""  // Glider's answer to the last request; the panel shows it as a speech bubble
     @Published var activity: [String] = []  // last few actions
     @Published var micOn = UserDefaults.standard.object(forKey: "micOn") as? Bool ?? true {
         didSet { UserDefaults.standard.set(micOn, forKey: "micOn") }
@@ -347,6 +348,7 @@ final class Agent: ObservableObject {
         dollars = 0
         lastCost = ""
         said = ""
+        reply = ""
     }
     func bill(_ amount: Double?) {
         if let amount, let d = dollars { dollars = d + amount } else { dollars = nil }
@@ -354,6 +356,7 @@ final class Agent: ObservableObject {
     private func finish(_ message: String, error: String? = nil, cancelled: Bool = false) {
         screenSnapshot = nil
         said = message
+        reply = message
         phase = .listening
         liveFrame = nil
         liveFocus = nil
@@ -452,7 +455,7 @@ final class Agent: ObservableObject {
                 try await speech.start(autoFinish: autoFinish, quietThreshold: actionSpeed.quietThreshold) {
                     [weak owner = self] text, final in
                     guard let self = owner, self.turn.accepts(token) else { return }
-                    if let text, !text.isEmpty { self.said = text }
+                    if let text, !text.isEmpty { self.said = text; self.reply = "" }
                     if !final, let text {
                         self.recorder.recordPartialTranscript(text)
                         self.prepare(text)
@@ -1180,10 +1183,16 @@ final class Agent: ObservableObject {
                         focus = Focus()
                     }
                 case .physical(let call, let label, let screenPoint):
-                    // Block clicking within 28pt of a spot already clicked during this command.
+                    // Block repeating the exact same click within 28pt — but if the model batched
+                    // `[click_element(already focused field), type_text(...)]`, skip ONLY the redundant click
+                    // and proceed to type/press the remaining actions in the batch!
                     if let sp = screenPoint,
                         clickedPoints.contains(where: { hypot($0.x - sp.x, $0.y - sp.y) < 28 })
                     {
+                        if idx < calls.count - 1 {
+                            log("Skipped duplicate click on '\(label)'; continuing batch")
+                            continue
+                        }
                         return lastMessage
                     }
                     recorder.recordRoute("action", detail: "\(call.action.summary) · \(call.intent)")
@@ -1825,7 +1834,7 @@ final class Agent: ObservableObject {
         case .assistantTextDelta(let s):
             times.mark(.reply)
             said += s
-        case .assistantTextDone(let s): if !s.isEmpty { said = s }
+        case .assistantTextDone(let s): if !s.isEmpty { said = s; reply = s }
         case .toolCall(let id, let name, let args):
             guard waiting, rid != nil else { return }
             times.mark(.reply)
