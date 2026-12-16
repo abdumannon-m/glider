@@ -65,6 +65,7 @@ final class Agent: ObservableObject {
     @Published var wakeWordRequired = UserDefaults.standard.bool(forKey: "wakeWordRequired") {
         didSet { UserDefaults.standard.set(wakeWordRequired, forKey: "wakeWordRequired") }
     }
+    @Published var wakeActive = false
     @Published var pending: Pending?
     @Published var permissions = Permissions.current()
     @Published var demoRunning = false
@@ -254,6 +255,8 @@ final class Agent: ObservableObject {
                     "use_apple_model": useAppleModel,
                     "remember_workflows": rememberWorkflows,
                     "speak_results": speakResults,
+                    "speech_language": speechLanguage.rawValue,
+                    "wake_word_required": wakeWordRequired,
                     "live_model": model,
                     "live_voice": voice,
                     "perm_ax": permissions.control,
@@ -388,6 +391,8 @@ final class Agent: ObservableObject {
         overlay.setActive(false)
         overlay.clear()
         isOn = false
+        wakeActive = false
+        wakeFollowUpUntil = 0
         phase = .idle
         demoRunning = false
         said = reason ?? ""
@@ -570,20 +575,11 @@ final class Agent: ObservableObject {
         }
     }
     private static func stripWakeWordIfPresent(_ raw: String) -> (matched: Bool, command: String) {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        let lower = trimmed.lowercased()
-        let wakes = [
-            "hey glider, ", "hey glider ", "ok glider, ", "ok glider ", "okay glider, ", "okay glider ",
-            "glider, ", "glider ", "эй глайдер, ", "эй глайдер ", "хей глайдер, ", "хей глайдер ",
-            "глайдер, ", "глайдер ",
-        ]
-        for w in wakes where lower.hasPrefix(w) {
-            return (true, String(trimmed.dropFirst(w.count)).trimmingCharacters(in: .whitespaces))
-        }
-        if ["hey glider", "glider", "глайдер", "эй глайдер"].contains(lower.trimmingCharacters(in: CharacterSet(charactersIn: ".?! "))) {
-            return (true, "")
-        }
-        return (false, trimmed)
+        WakeWordMatcher.strip(raw)
+    }
+    private func bumpWakeWindow() {
+        wakeFollowUpUntil = ProcessInfo.processInfo.systemUptime + 25.0
+        wakeActive = true
     }
     private func enqueueVoiceCommand(_ text: String, spokenAt: TimeInterval?, fromDictation: Bool) {
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -697,7 +693,7 @@ final class Agent: ObservableObject {
                                 for clause in readyClauses {
                                     self.log("Streamed early: \(clause)")
                                     if self.wakeWordRequired {
-                                        self.wakeFollowUpUntil = ProcessInfo.processInfo.systemUptime + 12.0
+                                        self.bumpWakeWindow()
                                     }
                                     self.enqueueVoiceCommand(clause, spokenAt: ProcessInfo.processInfo.systemUptime, fromDictation: true)
                                 }
@@ -749,10 +745,14 @@ final class Agent: ObservableObject {
                             let wake = Self.stripWakeWordIfPresent(clean)
                             let inFollowUp = ProcessInfo.processInfo.systemUptime < self.wakeFollowUpUntil
                             guard wake.matched || inFollowUp else {
+                                self.wakeActive = false
+                                self.recorder.recordDiagnostic("wake_word_skipped", details: ["heard": clean])
+                                self.recorder.abortDictation(reason: "Wake word required (heard: \(clean))")
+                                self.said = "Wake word ON — say “Hey Glider” first (or disable in Settings)."
                                 scheduleContinueListening(200)
                                 return
                             }
-                            self.wakeFollowUpUntil = ProcessInfo.processInfo.systemUptime + 12.0
+                            self.bumpWakeWindow()
                             effective = wake.matched ? wake.command : clean
                             if effective.isEmpty {
                                 self.said = "I’m listening — go ahead!"

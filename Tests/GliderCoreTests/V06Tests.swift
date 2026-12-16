@@ -290,6 +290,22 @@ final class V06Tests: XCTestCase {
         let misheardWakeQ = try XCTUnwrap(ChatQuestionDetector.detect("Egg Glider can you help me find the solution for 35 times 10"))
         XCTAssertFalse(misheardWakeQ.needsScreenContext)
 
+        // Forgiving wake-word matching for real Apple Speech mishearings
+        let pigWake = WakeWordMatcher.strip("Pig glider can you hear me")
+        XCTAssertTrue(pigWake.matched)
+        XCTAssertEqual(pigWake.command, "can you hear me")
+
+        let eggWake = WakeWordMatcher.strip("Egg Glider can you hear me")
+        XCTAssertTrue(eggWake.matched)
+        XCTAssertEqual(eggWake.command, "can you hear me")
+
+        let sliderWake = WakeWordMatcher.strip("Hey slider, what is 35 times 10")
+        XCTAssertTrue(sliderWake.matched)
+        XCTAssertEqual(sliderWake.command, "what is 35 times 10")
+
+        let noWake = WakeWordMatcher.strip("Can you hear me")
+        XCTAssertFalse(noWake.matched)
+
         let screenQ = try XCTUnwrap(ChatQuestionDetector.detect("Hey Glider, summarize this page"))
         XCTAssertTrue(screenQ.needsScreenContext)
 

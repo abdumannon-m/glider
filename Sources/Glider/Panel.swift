@@ -228,7 +228,7 @@ struct PanelView: View {
             }
             Text(
                 pillKind == .listening
-                    ? (agent.wakeWordRequired ? "Hey Glider" : "Listening")
+                    ? ((agent.wakeWordRequired && !agent.wakeActive) ? "Hey Glider" : "Listening")
                     : pillKind == .thinking ? "Thinking" : "Working"
             )
             .font(.system(size: 13, weight: .semibold))

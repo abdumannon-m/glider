@@ -376,6 +376,58 @@ public struct ChatQuestion: Equatable, Sendable {
     public let needsScreenContext: Bool
 }
 
+/// Forgiving wake-word matcher that handles real macOS on-device speech mishearings of "Hey Glider"
+/// (e.g. "Pig glider", "Egg Glider", "A glider", "Hey, Glider", "Hey slider", "Hey lighter").
+public enum WakeWordMatcher {
+    private static let gliderWords: Set<String> = [
+        "glider", "gliders", "glide", "глайдер", "глайдера",
+    ]
+    private static let homophonesAfterHey: Set<String> = [
+        "glider", "gliders", "glide", "lighter", "slider", "clyde", "clyder",
+        "guider", "rider", "blider", "collider", "gladiator", "глайдер",
+    ]
+    private static let heyWords: Set<String> = [
+        "hey", "hi", "ok", "okay", "a", "egg", "pig", "pay", "play", "day",
+        "say", "hay", "high", "eh", "эй", "хей", "окей", "привет",
+    ]
+    private static let leadFillers: Set<String> = [
+        "oh", "uh", "um", "wait", "well", "so", "now", "okay", "ok",
+    ]
+
+    private static func bare(_ token: Substring) -> String {
+        token.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: " .,!?;:\"'()[]«»"))
+    }
+
+    public static func strip(_ raw: String) -> (matched: Bool, command: String) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return (false, "") }
+        let tokens = trimmed.split(whereSeparator: \.isWhitespace)
+        guard !tokens.isEmpty else { return (false, "") }
+
+        let w0 = bare(tokens[0])
+        let w1 = tokens.count > 1 ? bare(tokens[1]) : ""
+        let w2 = tokens.count > 2 ? bare(tokens[2]) : ""
+
+        var dropCount: Int?
+        if gliderWords.contains(w0) {
+            dropCount = 1
+        } else if tokens.count >= 2 && (gliderWords.contains(w1) || (heyWords.contains(w0) && homophonesAfterHey.contains(w1))) {
+            dropCount = 2
+        } else if tokens.count >= 3 && leadFillers.contains(w0)
+            && (gliderWords.contains(w2) || (heyWords.contains(w1) && homophonesAfterHey.contains(w2)))
+        {
+            dropCount = 3
+        }
+
+        guard let drop = dropCount else { return (false, trimmed) }
+        guard drop < tokens.count else { return (true, "") }
+        let restStart = tokens[drop].startIndex
+        let rest = String(trimmed[restStart...])
+            .trimmingCharacters(in: CharacterSet(charactersIn: " ,:;-"))
+        return (true, rest)
+    }
+}
+
 public enum ChatQuestionDetector {
     /// Action verbs/targets that indicate the user wants Glider to control the Mac rather than just chat.
     private static let macActionHints: [String] = [
@@ -412,23 +464,12 @@ public enum ChatQuestionDetector {
 
     /// Strips only wake-word / interjection prefixes without destroying question words like "can you" or "help me".
     private static func stripWakeOnly(_ raw: String) -> (hadWake: Bool, rest: String) {
-        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        var hadWake = false
-        let wakePrefixes = [
-            "hey glider, ", "hey glider ", "hi glider, ", "hi glider ", "ok glider, ", "ok glider ",
-            "okay glider, ", "okay glider ", "a glider, ", "a glider ", "egg glider, ", "egg glider ",
-            "glider, ", "glider ", "эй глайдер, ", "эй глайдер ", "глайдер, ", "глайдер ",
-        ]
-        let low = s.lowercased()
-        for w in wakePrefixes where low.hasPrefix(w) {
-            s = String(s.dropFirst(w.count)).trimmingCharacters(in: .whitespacesAndNewlines)
-            hadWake = true
-            break
-        }
+        let wake = WakeWordMatcher.strip(raw)
+        var s = wake.command
         for filler in ["please ", "so ", "well ", "uh ", "um ", "oh "] where s.lowercased().hasPrefix(filler) {
             s = String(s.dropFirst(filler.count)).trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        return (hadWake, s)
+        return (wake.matched, s)
     }
 
     public static func detect(_ raw: String) -> ChatQuestion? {
