@@ -12,7 +12,9 @@ import GliderCore
     private var endpoint = SpeechEndpoint()
     private var hasWords = false
     private var latestText = ""
+    private var latestNormText = ""
     private var lastTextChangedAt: TimeInterval = 0
+    private var lastWordsChangedAt: TimeInterval = 0
     private var deadline:Task<Void,Never>?
     private var fastCommitTask: Task<Void, Never>?
     private var resultCallback: ((String?, Bool) -> Void)?
@@ -103,7 +105,9 @@ import GliderCore
         endpoint = SpeechEndpoint(quietThreshold: quietThreshold)
         hasWords = false
         latestText = ""
+        latestNormText = ""
         lastTextChangedAt = 0
+        lastWordsChangedAt = 0
         notifiedSpeechEnd = false
         silentSeconds = 0
         sawNonZeroAudio = false
@@ -169,6 +173,14 @@ import GliderCore
                 if self.endpoint.observe(power:power,duration:duration,hasWords:self.hasWords,incomplete:incomplete) {
                     let endedAt = ProcessInfo.processInfo.systemUptime - self.endpoint.quiet
                     self.finish(trigger: "auto_pause", adjustedEnd: endedAt)
+                } else if self.hasWords, self.lastWordsChangedAt > 0, !self.endpoint.ended {
+                    // Transcript-stagnation fallback: even in loud rooms where mic energy stays high,
+                    // auto-commit if normalized spoken words stop changing.
+                    let staleLimit = incomplete ? 2.1 : 1.25
+                    let now = ProcessInfo.processInfo.systemUptime
+                    if now - self.lastWordsChangedAt >= staleLimit {
+                        self.finish(trigger: "auto_pause", adjustedEnd: self.lastWordsChangedAt)
+                    }
                 }
             }
         }
@@ -181,9 +193,15 @@ import GliderCore
             Task { @MainActor in
                 guard let self, self.id == token else { return }
                 if let text, !text.isEmpty {
+                    let now = ProcessInfo.processInfo.systemUptime
                     if text != self.latestText {
                         self.latestText = text
-                        self.lastTextChangedAt = ProcessInfo.processInfo.systemUptime
+                        self.lastTextChangedAt = now
+                        let norm = Request.normalize(text)
+                        if norm != self.latestNormText {
+                            self.latestNormText = norm
+                            self.lastWordsChangedAt = now
+                        }
                     }
                     self.hasWords = true
                 }

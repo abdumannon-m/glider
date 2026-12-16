@@ -29,12 +29,31 @@ public struct SpeechEndpoint:Sendable {
     public private(set) var voiced = 0.0
     public private(set) var quiet = 0.0
     public private(set) var ended = false
+    public private(set) var speechPeak = 0.0
+    public private(set) var noiseFloor = 0.0
     public let quietThreshold: Double
     public init(quietThreshold: Double = 0.60) { self.quietThreshold = quietThreshold }
     public mutating func observe(power:Double,duration:Double,hasWords:Bool,incomplete:Bool = false)->Bool {
         guard !ended, power.isFinite, duration > 0, duration <= 0.5 else {return false}
-        if power > 0.00008 { voiced += duration; quiet = 0 }
-        else if voiced > 0 { quiet += duration }
+        // Adaptive voiced threshold: handles ambient room/fan/AC hum (e.g. 0.00015–0.0005)
+        // while staying sensitive to quiet speech in silent rooms (minimum floor 0.00008).
+        let peakBased = min(speechPeak * 0.045, 0.0025)
+        let floorBased = noiseFloor > 0 ? min(noiseFloor * 2.8, speechPeak > 0 ? speechPeak * 0.35 : 0.002) : 0.0
+        let threshold = max(0.00008, peakBased, floorBased)
+
+        if power > threshold {
+            voiced += duration
+            quiet = 0
+            if power > speechPeak { speechPeak = power }
+            else { speechPeak = speechPeak * 0.995 + power * 0.005 }
+        } else {
+            if noiseFloor == 0 || power < noiseFloor {
+                noiseFloor = power
+            } else {
+                noiseFloor = noiseFloor * 0.92 + power * 0.08
+            }
+            if voiced > 0 { quiet += duration }
+        }
         let needed = incomplete ? max(quietThreshold, 1.45) : quietThreshold
         guard hasWords, voiced >= 0.14, quiet >= needed else {return false}
         ended = true

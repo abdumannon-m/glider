@@ -125,5 +125,14 @@ final class V06Tests: XCTestCase {
         // Incomplete split command must never try to launch an app called "with"
         XCTAssertNil(NaturalIntent("split screen with"))
         XCTAssertNil(NaturalIntent("split view with"))
+
+        // Adaptive noise-floor VAD: must detect end of speech even with ambient fan/room hum (~0.0003)
+        var noisyEP = SpeechEndpoint(quietThreshold: 0.46)
+        // Spoken command ("Open Telegram") at realistic laptop mic power (~0.020)
+        for _ in 0..<6 { XCTAssertFalse(noisyEP.observe(power: 0.020, duration: 0.1, hasWords: true)) }
+        // Room hum (~0.00030) stays well above old hardcoded 0.00008, but is < 4.5% of speech peak
+        for _ in 0..<4 { XCTAssertFalse(noisyEP.observe(power: 0.00030, duration: 0.1, hasWords: true)) }
+        XCTAssertTrue(noisyEP.observe(power: 0.00030, duration: 0.1, hasWords: true))
+        XCTAssertTrue(noisyEP.ended)
     }
 }
