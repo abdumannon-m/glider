@@ -1,7 +1,10 @@
 #!/bin/bash
-# Build Glider.app into ./build. Signs with your first "Apple Development" identity if you have one,
-# so macOS keeps Screen Recording and Accessibility switches across rebuilds; otherwise signs ad hoc
-# (then macOS may ask for the switches again after each rebuild).
+# Build Glider.app into ./build.
+# Signing modes:
+#   - Default: uses your first "Apple Development" identity if available, else ad-hoc.
+#   - GLIDER_STABLE_SIGN=1: uses/creates a stable local self-signed identity (scripts/local-identity.sh)
+#     so macOS keeps Accessibility & Screen Recording permissions across rebuilds even without a paid Apple account.
+#   - GLIDER_ADHOC=1: forces clean ad-hoc signing (used for CI and public release archives).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -21,12 +24,24 @@ cp Resources/MenuBarIcon.png "$app/Contents/Resources/MenuBarIcon.png"
 cp "$bin/GliderFixture" build/GliderFixture
 
 identity=""
+keychain_args=()
 if [ "${GLIDER_ADHOC:-0}" != "1" ]; then
-  identity="$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development/ {print $2; exit}' || true)"
+  if [ "${GLIDER_STABLE_SIGN:-0}" = "1" ]; then
+    identity="$(sh scripts/local-identity.sh)"
+    keychain_args=(--keychain "$HOME/Library/Keychains/glider-signing.keychain-db")
+  else
+    identity="$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development/ {print $2; exit}' || true)"
+  fi
 fi
+
 if [ -n "$identity" ]; then
-  codesign --force --options runtime --entitlements Resources/Glider.entitlements --sign "$identity" "$app"
-  echo "Signed with your Apple Development identity."
+  if [ "${GLIDER_STABLE_SIGN:-0}" = "1" ]; then
+    codesign --force "${keychain_args[@]}" --entitlements Resources/Glider.entitlements --sign "$identity" "$app"
+    echo "Signed with stable local identity ($identity)."
+  else
+    codesign --force --options runtime --entitlements Resources/Glider.entitlements --sign "$identity" "$app"
+    echo "Signed with your Apple Development identity."
+  fi
 else
   codesign --force --entitlements Resources/Glider.entitlements --sign - "$app"
   echo "Signed ad hoc."

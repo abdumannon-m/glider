@@ -1,0 +1,146 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 460" width="960" height="460" role="img" aria-label="Glider voice-first macOS assistant showing floating voice island, traveling blue screen-edge beam, split-screen windows, and gliding wing pointer">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#050811"/>
+      <stop offset="55%" stop-color="#0a1224"/>
+      <stop offset="100%" stop-color="#060b18"/>
+    </linearGradient>
+    <radialGradient id="topGlow" cx="50%" cy="8%" r="52%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.26"/>
+      <stop offset="55%" stop-color="#3b82f6" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#3b82f6" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="beam" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.95"/>
+      <stop offset="35%" stop-color="#3b82f6" stop-opacity="0.45"/>
+      <stop offset="70%" stop-color="#60a5fa" stop-opacity="0.25"/>
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.85"/>
+    </linearGradient>
+    <linearGradient id="wingGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="55%" stop-color="#7dd3fc"/>
+      <stop offset="100%" stop-color="#2563eb"/>
+    </linearGradient>
+    <linearGradient id="trail" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0"/>
+      <stop offset="55%" stop-color="#38bdf8" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#7dd3fc" stop-opacity="0.95"/>
+    </linearGradient>
+    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="5" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <filter id="softShadow" x="-15%" y="-15%" width="130%" height="140%">
+      <feDropShadow dx="0" dy="14" stdDeviation="16" flood-color="#000000" flood-opacity="0.55"/>
+    </filter>
+  </defs>
+
+  <!-- Outer canvas -->
+  <rect width="960" height="460" rx="22" fill="url(#bg)"/>
+  <rect width="960" height="460" rx="22" fill="url(#topGlow)"/>
+
+  <!-- Traveling blue screen-edge border beam -->
+  <rect x="14" y="14" width="932" height="432" rx="16" fill="none" stroke="url(#beam)" stroke-width="2.2" filter="url(#glow)" opacity="0.9"/>
+  <rect x="14" y="14" width="932" height="432" rx="16" fill="none" stroke="#93c5fd" stroke-opacity="0.22" stroke-width="1"/>
+
+  <!-- Subtle macOS menu bar -->
+  <rect x="16" y="16" width="928" height="28" rx="14" fill="#0b1326" fill-opacity="0.82"/>
+  <circle cx="38" cy="30" r="4" fill="#64748b" opacity="0.6"/>
+  <text x="54" y="34" fill="#cbd5e1" font-family="-apple-system, BlinkMacSystemFont, SF Pro Text, Inter, sans-serif" font-size="11" font-weight="600">Glider</text>
+  <text x="104" y="34" fill="#64748b" font-family="-apple-system, BlinkMacSystemFont, SF Pro Text, Inter, sans-serif" font-size="10.5">File   Edit   View   Window</text>
+  <text x="772" y="34" fill="#94a3b8" font-family="-apple-system, BlinkMacSystemFont, SF Pro Text, Inter, sans-serif" font-size="10.5">Pure Swift · 2.4 MB DMG</text>
+
+  <!-- Left Split Window: Notes / Code -->
+  <g filter="url(#softShadow)">
+    <rect x="44" y="152" width="424" height="266" rx="14" fill="#0e172a" fill-opacity="0.92" stroke="#94a3b8" stroke-opacity="0.16" stroke-width="1"/>
+    <rect x="44" y="152" width="424" height="34" rx="14" fill="#131f38"/>
+    <rect x="44" y="172" width="424" height="14" fill="#131f38"/>
+    <circle cx="64" cy="169" r="5" fill="#ef4444" opacity="0.85"/>
+    <circle cx="80" cy="169" r="5" fill="#f59e0b" opacity="0.85"/>
+    <circle cx="96" cy="169" r="5" fill="#22c55e" opacity="0.85"/>
+    <text x="122" y="173" fill="#cbd5e1" font-family="-apple-system, BlinkMacSystemFont, SF Pro Text, sans-serif" font-size="12" font-weight="600">Notes — Launch Checklist</text>
+
+    <!-- Left window lines -->
+    <rect x="68" y="206" width="160" height="10" rx="5" fill="#e2e8f0" opacity="0.85"/>
+    <rect x="68" y="228" width="320" height="8" rx="4" fill="#64748b" opacity="0.45"/>
+    <rect x="68" y="246" width="286" height="8" rx="4" fill="#64748b" opacity="0.38"/>
+    <rect x="68" y="274" width="372" height="58" rx="10" fill="#091020" stroke="#38bdf8" stroke-opacity="0.28" stroke-width="1"/>
+    <text x="84" y="297" fill="#38bdf8" font-family="SF Mono, ui-monospace, monospace" font-size="11" font-weight="600">Live Multilingual Dictation</text>
+    <text x="84" y="317" fill="#e2e8f0" font-family="-apple-system, BlinkMacSystemFont, SF Pro Text, sans-serif" font-size="12">Hello team · Привет команда · مرحباً بالفريق</text>
+
+    <rect x="68" y="352" width="112" height="28" rx="8" fill="#1e293b" stroke="#475569" stroke-opacity="0.5"/>
+    <text x="90" y="370" fill="#cbd5e1" font-family="-apple-system, BlinkMacSystemFont, SF Pro Text, sans-serif" font-size="11.5" font-weight="500">Split verified ✓</text>
+    <rect x="192" y="352" width="126" height="28" rx="8" fill="#0f2942" stroke="#38bdf8" stroke-opacity="0.45"/>
+    <text x="210" y="370" fill="#7dd3fc" font-family="-apple-system, BlinkMacSystemFont, SF Pro Text, sans-serif" font-size="11.5" font-weight="600">&lt;20 ms local · $0</text>
+  </g>
+
+  <!-- Right Split Window: Browser -->
+  <g filter="url(#softShadow)">
+    <rect x="492" y="152" width="424" height="266" rx="14" fill="#0e172a" fill-opacity="0.92" stroke="#94a3b8" stroke-opacity="0.16" stroke-width="1"/>
+    <rect x="492" y="152" width="424" height="34" rx="14" fill="#131f38"/>
+    <rect x="492" y="172" width="424" height="14" fill="#131f38"/>
+    <circle cx="512" cy="169" r="5" fill="#ef4444" opacity="0.85"/>
+    <circle cx="528" cy="169" r="5" fill="#f59e0b" opacity="0.85"/>
+    <circle cx="544" cy="169" r="5" fill="#22c55e" opacity="0.85"/>
+    <rect x="572" y="160" width="210" height="18" rx="6" fill="#091020" stroke="#334155" stroke-width="1"/>
+    <text x="586" y="173" fill="#94a3b8" font-family="-apple-system, BlinkMacSystemFont, SF Pro Text, sans-serif" font-size="10.5">github.com/abdumannon-m/glider</text>
+
+    <!-- Browser content -->
+    <rect x="516" y="206" width="200" height="11" rx="5" fill="#f8fafc" opacity="0.85"/>
+    <rect x="516" y="228" width="356" height="8" rx="4" fill="#64748b" opacity="0.42"/>
+    <rect x="516" y="246" width="318" height="8" rx="4" fill="#64748b" opacity="0.35"/>
+
+    <!-- Target button highlighted by Glider -->
+    <rect x="516" y="280" width="142" height="36" rx="10" fill="#2563eb"/>
+    <text x="545" y="303" fill="#ffffff" font-family="-apple-system, BlinkMacSystemFont, SF Pro Text, sans-serif" font-size="13" font-weight="600">Export PDF</text>
+
+    <!-- Glider Guide / Target ring around Export PDF -->
+    <circle cx="587" cy="298" r="34" fill="#38bdf8" fill-opacity="0.12" stroke="#38bdf8" stroke-width="2.5" stroke-dasharray="6 4" filter="url(#glow)"/>
+    <rect x="526" y="338" width="122" height="22" rx="6" fill="#38bdf8"/>
+    <text x="587" y="353" text-anchor="middle" fill="#050811" font-family="-apple-system, BlinkMacSystemFont, SF Pro Text, sans-serif" font-size="11" font-weight="700">Click Export PDF</text>
+
+    <!-- Second card area -->
+    <rect x="684" y="280" width="208" height="112" rx="10" fill="#091020" stroke="#94a3b8" stroke-opacity="0.14"/>
+    <text x="700" y="304" fill="#94a3b8" font-family="-apple-system, BlinkMacSystemFont, SF Pro Text, sans-serif" font-size="11" font-weight="600">Any AI Provider</text>
+    <text x="700" y="326" fill="#e2e8f0" font-family="SF Mono, ui-monospace, monospace" font-size="10.5">• OpenAI · Claude · Gemini</text>
+    <text x="700" y="346" fill="#e2e8f0" font-family="SF Mono, ui-monospace, monospace" font-size="10.5">• OpenRouter · Ollama</text>
+    <text x="700" y="366" fill="#38bdf8" font-family="SF Mono, ui-monospace, monospace" font-size="10.5">• Built-in Swift MCP</text>
+  </g>
+
+  <!-- Slipstream glide trail + aerodynamic Glider wing pointer -->
+  <path d="M 480 124 C 520 185, 535 245, 578 292" fill="none" stroke="url(#trail)" stroke-width="3" stroke-linecap="round" filter="url(#glow)"/>
+  <g transform="translate(578, 292) rotate(-18)" filter="url(#glow)">
+    <path d="M 0 0 L 22 9 L 11 12 L 9 23 Z" fill="url(#wingGrad)" stroke="#050811" stroke-width="0.9"/>
+  </g>
+
+  <!-- Floating Glider Voice Island (top-center) -->
+  <g filter="url(#softShadow)">
+    <rect x="292" y="54" width="376" height="72" rx="22" fill="#0b1326" fill-opacity="0.96" stroke="#38bdf8" stroke-opacity="0.58" stroke-width="1.5"/>
+    <!-- Left status + mic bars -->
+    <circle cx="316" cy="79" r="4" fill="#22c55e"/>
+    <text x="328" y="83" fill="#f8fafc" font-family="-apple-system, BlinkMacSystemFont, SF Pro Text, sans-serif" font-size="12.5" font-weight="600">Listening</text>
+    <!-- Live voice waveform -->
+    <rect x="394" y="74" width="3" height="10" rx="1.5" fill="#22c55e"/>
+    <rect x="400" y="70" width="3" height="18" rx="1.5" fill="#22c55e"/>
+    <rect x="406" y="72" width="3" height="14" rx="1.5" fill="#38bdf8"/>
+    <rect x="412" y="75" width="3" height="8" rx="1.5" fill="#38bdf8"/>
+
+    <!-- Center Glider Orb -->
+    <circle cx="480" cy="78" r="20" fill="#071233" stroke="#38bdf8" stroke-opacity="0.65" stroke-width="1.4"/>
+    <path d="M 469 78 C 469 68, 480 65, 493 66 C 490 73, 485 75, 476 76 C 472 77, 472 82, 478 82 C 483 82, 486 78, 491 79 C 489 87, 481 90, 474 88 C 470 86, 469 83, 469 78 Z" fill="url(#wingGrad)"/>
+
+    <!-- Right mode badges -->
+    <rect x="524" y="68" width="42" height="20" rx="10" fill="#2563eb"/>
+    <text x="545" y="82" text-anchor="middle" fill="#ffffff" font-family="-apple-system, BlinkMacSystemFont, SF Pro Text, sans-serif" font-size="10.5" font-weight="600">Drive</text>
+    <rect x="572" y="68" width="32" height="20" rx="10" fill="#1e293b"/>
+    <text x="588" y="82" text-anchor="middle" fill="#94a3b8" font-family="-apple-system, BlinkMacSystemFont, SF Pro Text, sans-serif" font-size="10.5" font-weight="500">Dry</text>
+    <rect x="610" y="68" width="42" height="20" rx="10" fill="#1e293b"/>
+    <text x="631" y="82" text-anchor="middle" fill="#94a3b8" font-family="-apple-system, BlinkMacSystemFont, SF Pro Text, sans-serif" font-size="10.5" font-weight="500">Guide</text>
+
+    <!-- Spoken streaming transcript row -->
+    <text x="312" y="112" fill="#cbd5e1" font-family="-apple-system, BlinkMacSystemFont, SF Pro Text, sans-serif" font-size="11.5">“Split screen Notes &amp; Safari, then click Export PDF”</text>
+  </g>
+</svg>

@@ -76,8 +76,100 @@ final class Agent: ObservableObject {
     @Published var mode = Engine(rawValue: UserDefaults.standard.string(forKey: "engine") ?? "") ?? .budget {
         didSet { UserDefaults.standard.set(mode.rawValue, forKey: "engine") }
     }
+    @Published var aiProvider = AIProvider(rawValue: UserDefaults.standard.string(forKey: "aiProvider") ?? "") ?? .openai {
+        didSet { UserDefaults.standard.set(aiProvider.rawValue, forKey: "aiProvider") }
+    }
+    @Published var customModel = UserDefaults.standard.string(forKey: "customModel") ?? "" {
+        didSet { UserDefaults.standard.set(customModel, forKey: "customModel") }
+    }
+    @Published var customDetailModel = UserDefaults.standard.string(forKey: "customDetailModel") ?? "" {
+        didSet { UserDefaults.standard.set(customDetailModel, forKey: "customDetailModel") }
+    }
+    @Published var customBaseURL = UserDefaults.standard.string(forKey: "customBaseURL") ?? "" {
+        didSet { UserDefaults.standard.set(customBaseURL, forKey: "customBaseURL") }
+    }
+    @Published var executionMode = ExecutionMode(rawValue: UserDefaults.standard.string(forKey: "executionMode") ?? "") ?? .drive {
+        didSet { UserDefaults.standard.set(executionMode.rawValue, forKey: "executionMode") }
+    }
+    @Published var preferOfflineTTS: Bool = UserDefaults.standard.object(forKey: "preferOfflineTTS") as? Bool ?? false {
+        didSet { UserDefaults.standard.set(preferOfflineTTS, forKey: "preferOfflineTTS") }
+    }
+    @Published var privateModeBundleID: String = UserDefaults.standard.string(forKey: "privateModeBundleID") ?? "" {
+        didSet {
+            UserDefaults.standard.set(privateModeBundleID, forKey: "privateModeBundleID")
+            capturer.privateBundleID = privateModeBundleID.isEmpty ? nil : privateModeBundleID
+        }
+    }
+    @Published var privateModeAppName: String = UserDefaults.standard.string(forKey: "privateModeAppName") ?? "" {
+        didSet { UserDefaults.standard.set(privateModeAppName, forKey: "privateModeAppName") }
+    }
+    @Published var appNotesEnabled: Bool = UserDefaults.standard.object(forKey: "appNotesEnabled") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(appNotesEnabled, forKey: "appNotesEnabled") }
+    }
+    @Published var appNotes: AppNotesStore = AppNotesStore.load()
+    @Published var hotkeyConfig: HotkeyConfig = {
+        if let data = UserDefaults.standard.data(forKey: "hotkeyConfig"),
+            let cfg = try? JSONDecoder().decode(HotkeyConfig.self, from: data), cfg.isValid
+        {
+            return cfg
+        }
+        return .defaultToggle
+    }() {
+        didSet {
+            if let data = try? JSONEncoder().encode(hotkeyConfig) {
+                UserDefaults.standard.set(data, forKey: "hotkeyConfig")
+            }
+            onHotkeyConfigChange?(hotkeyConfig)
+        }
+    }
+    var onHotkeyConfigChange: ((HotkeyConfig) -> Void)?
     @Published var actionSpeed = ActionSpeed(rawValue: UserDefaults.standard.string(forKey: "actionSpeed") ?? "") ?? .fast {
         didSet { UserDefaults.standard.set(actionSpeed.rawValue, forKey: "actionSpeed") }
+    }
+
+    func activeRouterConfig() -> RouterConfig? {
+        guard mode != .local else { return nil }
+        let key = KeyStore.load(for: aiProvider) ?? ""
+        let cfg = RouterConfig(
+            provider: aiProvider,
+            apiKey: key,
+            model: customModel,
+            detailModel: customDetailModel,
+            baseURL: customBaseURL)
+        return cfg.isReady ? cfg : nil
+    }
+
+    var activeProviderBadge: String {
+        if mode == .local { return "Local" }
+        if mode == .live { return "Live" }
+        if activeRouterConfig() == nil { return "Local" }
+        return aiProvider.shortName
+    }
+
+    func saveAppNotes() {
+        try? appNotes.save()
+    }
+
+    func activeAppNotesPrompt(for focus: Focus?) -> String? {
+        let appName = focus.flatMap { NSRunningApplication(processIdentifier: $0.pid)?.localizedName }
+        return appNotes.promptBlock(forBundle: focus?.bundle, appName: appName, enabled: appNotesEnabled)
+    }
+
+    func handleHotkeyPress() {
+        if hotkeyConfig.isPushToTalk {
+            if !isOn {
+                start(listen: true)
+            } else if !dictating && mode != .live {
+                dictate()
+            }
+        } else {
+            toggle()
+        }
+    }
+
+    func handleHotkeyRelease() {
+        guard hotkeyConfig.isPushToTalk, isOn, dictating, mode != .live else { return }
+        dictate()  // Finishes current dictation turn immediately on key release
     }
     @Published var isOn = false
     @Published var dictating = false
@@ -407,6 +499,8 @@ final class Agent: ObservableObject {
         if NSApp.windows.contains(where: {
             $0.isVisible && !$0.ignoresMouseEvents && $0.frame.contains(NSEvent.mouseLocation)
         }) { return }
+        // In Background and Guide modes, the user keeps working with their own mouse/keyboard without pausing Glider.
+        if executionMode == .background || executionMode == .guide { return }
         // Never cancel while Glider is only thinking just because the user brushed the trackpad.
         if moveOnly && phase == .thinking { return }
         guard phase == .acting || phase == .thinking else { return }
@@ -485,7 +579,8 @@ final class Agent: ObservableObject {
         ttsTask = Task { @MainActor [weak self] in
             guard let self else { return }
             var playedCloud = false
-            if let key = KeyStore.load(), !key.isEmpty, self.mode != .local,
+            if !self.preferOfflineTTS,
+                let key = KeyStore.load(for: .openai), !key.isEmpty, self.mode != .local,
                 let mp3 = try? await Router.synthesizeSpeech(key: key, text: cleanText, voice: self.voice),
                 !Task.isCancelled,
                 let player = try? AVAudioPlayer(data: mp3)
@@ -637,8 +732,9 @@ final class Agent: ObservableObject {
             windowIndex.prepare(initialFocus)
         }
         if fixturePID == nil {
-            if mode == .budget && KeyStore.load() != nil {
-                Router.warmConnection()
+            capturer.privateBundleID = privateModeBundleID.isEmpty ? nil : privateModeBundleID
+            if mode == .budget, let cfg = activeRouterConfig() {
+                Router.warmConnection(config: cfg)
             }
             if primeVision && permissions.screen && !isExecutingCommand {
                 warmScreenSnapshot(focus: initialFocus)
@@ -918,10 +1014,10 @@ final class Agent: ObservableObject {
                 }
                 return "Updated reply style."
             case .aiRedesign(let req):
-                if mode != .local, let key = KeyStore.load(), !key.isEmpty {
+                if let cfg = activeRouterConfig() {
                     recorder.recordRoute("reply_style_ai", detail: SessionRedactor.sanitize(req))
                     phase = .thinking
-                    let styled = try await Router.styleReply(key, request: req, current: replyStyle)
+                    let styled = try await Router.styleReply(cfg, request: req, current: replyStyle)
                     try check(token)
                     times.mark(.reply)
                     bill(styled.dollars)
@@ -934,9 +1030,13 @@ final class Agent: ObservableObject {
                 }
             }
         }
+        // Guide Mode: visually coach the user with circles/boxes/arrows and steps — NEVER clicks or types.
+        if fixturePID == nil, executionMode == .guide {
+            return try await runGuideMode(rawOrText, focus: focus, token: token)
+        }
         // Smart live-translating dictation & inline actions when an editable non-password field is focused
         // (e.g. "type I'm testing Glider, now continue in Russian how are you, now continue in Arabic see you tomorrow").
-        if fixturePID == nil, !strictConfirmations, permissions.control, let focus {
+        if fixturePID == nil, !strictConfirmations, !executionMode.isReadOnly, permissions.control, let focus {
             let now = ProcessInfo.processInfo.systemUptime
             let recentlyTypedHere = dictationTargetPID == focus.pid && (now - dictationUpdatedAt) < 90
             let activeLang = recentlyTypedHere ? dictationTargetLanguage : nil
@@ -978,6 +1078,18 @@ final class Agent: ObservableObject {
             }
         }
         if fixturePID == nil, let intent = NaturalIntent(text) {
+            if executionMode == .dryRun {
+                recorder.recordRoute("dry_run_natural", detail: "\(intent)")
+                if let pt = focus?.bounds.map({ CGPoint(x: $0.midX, y: $0.midY) }) {
+                    overlay.previewAction(at: pt, label: text)
+                }
+                return "Dry run: would run “\(text)”."
+            }
+            if !privateModeBundleID.isEmpty, case .openApp(let name, _) = intent,
+                name.caseInsensitiveCompare(privateModeAppName) != .orderedSame
+            {
+                return "Private mode is locked to \(privateModeAppName). Turn off Private mode in Settings to switch apps."
+            }
             // If an ambiguous name like "Messages" or "Settings" is visible on the active screen
             // (e.g. left sidebar/navbar in Safari/Chrome/web apps), click the on-screen item instead of launching a separate Mac app.
             if let uiLabel = intent.screenFirstLabel, permissions.screen {
@@ -999,6 +1111,14 @@ final class Agent: ObservableObject {
         }
         if fixturePID == nil, let runningApp = matchRunningApp(for: text) {
             let appName = runningApp.localizedName ?? "App"
+            if executionMode == .dryRun {
+                return "Dry run: would switch to \(appName)."
+            }
+            if !privateModeBundleID.isEmpty,
+                runningApp.bundleIdentifier?.caseInsensitiveCompare(privateModeBundleID) != .orderedSame
+            {
+                return "Private mode is locked to \(privateModeAppName). Turn off Private mode to switch apps."
+            }
             let explicitSwitch = text.lowercased().hasPrefix("switch ") || text.lowercased().hasPrefix("go back to ") || text.lowercased().hasSuffix(" app")
             if !explicitSwitch && permissions.screen,
                 let snap = try? await currentScreenSnapshot(focus: focus, axSeed: [], token: token),
@@ -1017,19 +1137,21 @@ final class Agent: ObservableObject {
         }
         if let action = DirectIntent(text) {
             guard fixturePID == nil else {throw CancellationError()}
+            if executionMode == .dryRun { return "Dry run: would run “\(text)”." }
             recorder.recordRoute("direct", detail: "\(action)")
             return try await direct(action,focus,token)
         }
         if let action = Shortcut(text) {
             guard fixturePID == nil else { throw CancellationError() }
+            if executionMode == .dryRun { return "Dry run: would open shortcut for “\(text)”." }
             recorder.recordRoute("shortcut", detail: "\(action)")
             return try await shortcut(action, focus, token)
         }
-        // Direct ChatGPT-style Q&A ("Hey Glider, can you help me find the solution for 35×10?", "Explain ...", "What did you just do?")
+        // Direct Q&A ("Hey Glider, can you help me find the solution for 35×10?", "Explain ...", "What did you just do?")
         if fixturePID == nil, let chatQ = ChatQuestionDetector.detect(rawOrText) {
-            guard mode != .local, let key = KeyStore.load(), !key.isEmpty else {
+            guard let cfg = activeRouterConfig() else {
                 lastTurnWasAnswer = true
-                return "Add an OpenAI API key in Settings so I can answer questions."
+                return "Choose a provider (OpenAI, Claude, Gemini, OpenRouter, or local Ollama) in Settings so I can answer questions."
             }
             let pageText: String? = (chatQ.needsScreenContext && permissions.control)
                 ? focus.map { AX.visiblePageText(pid: $0.pid, maxChars: 2800) }
@@ -1037,11 +1159,11 @@ final class Agent: ObservableObject {
             // If the user asked about the current screen and AX gave readable text (or no screen context is needed),
             // answer directly with zero screenshot delay!
             if !chatQ.needsScreenContext || (pageText?.count ?? 0) >= 20 {
-                recorder.recordRoute("chat_qa", detail: chatQ.needsScreenContext ? "with page text" : "direct")
+                recorder.recordRoute("chat_qa", detail: "\(cfg.provider.rawValue) · \(chatQ.needsScreenContext ? "with page text" : "direct")")
                 phase = .thinking
                 let qa = try await Router.answerQuestion(
-                    key, question: chatQ.query, recentTurns: recentConversationLines(),
-                    pageText: pageText, appBundle: focus?.bundle)
+                    cfg, question: chatQ.query, recentTurns: recentConversationLines(),
+                    pageText: pageText, appBundle: focus?.bundle, appNotes: activeAppNotesPrompt(for: focus))
                 try check(token)
                 times.mark(.reply)
                 bill(qa.dollars)
@@ -1063,7 +1185,7 @@ final class Agent: ObservableObject {
                 ?? "The corrected switch is no longer available."
         }
         let rawChain = Planner.chain(text)
-        let cloudReady = fixturePID == nil && mode == .budget && KeyStore.load() != nil
+        let cloudReady = fixturePID == nil && mode == .budget && activeRouterConfig() != nil
         let chain: [PlanStep]? = (rawChain?.isEmpty == true && cloudReady && !text.lowercased().hasPrefix("fill fields "))
             ? nil : rawChain
         if let focus, chain == nil, let command = Planner.field(text) {
@@ -1201,24 +1323,24 @@ final class Agent: ObservableObject {
                 ).message
             }
         }
-        let key = mode == .budget ? KeyStore.load() : nil
-        if key == nil && useVision && !visionReady {
+        let routerConfig = mode == .budget ? activeRouterConfig() : nil
+        if routerConfig == nil && useVision && !visionReady {
             return "Text recognition is warming up. Try again in a second."
         }
-        if key == nil && !permissions.screen {
+        if routerConfig == nil && !permissions.screen {
             return "Turn on Screen Recording in Settings to see the screen."
         }
-        guard let key else {
+        guard let routerConfig else {
             return mode == .local
                 ? "Couldn’t find that on screen locally. Try an app, website, or button name."
-                : "Add an OpenAI API key in Settings for multi-step screen tasks, or try “open Chrome”, “go to YouTube”, or clicking a button."
+                : "Configure an AI provider (OpenAI, Claude, Gemini, OpenRouter, or local Ollama) in Settings for multi-step screen tasks."
         }
         guard permissions.screen else { return "Turn on Screen Recording in Settings to see the screen." }
         let preferScreenshot = Self.needsVisualScreenshot(for: text)
         if fixturePID == nil, !strictConfirmations, !preferDetail, !preferScreenshot, let snap = warmSnap,
             snap.elements.count >= 4 || !runningAppNames().isEmpty
         {
-            if let reply = try await screenMapLoop(key, text, snap, focus, token) {
+            if let reply = try await screenMapLoop(routerConfig, text, snap, focus, token) {
                 return reply
             }
         }
@@ -1232,7 +1354,7 @@ final class Agent: ObservableObject {
             let captured = try await capturer.capture()
             frame = fullScreen ? captured : try captured.crop(focus?.bounds)
         }
-        return try await visual(key, text, frame, focus, fullScreen: fullScreen, token)
+        return try await visual(routerConfig, text, frame, focus, fullScreen: fullScreen, token)
     }
 
     func currentScreenSnapshot(focus: Focus?, axSeed: [Candidate], token: UInt64) async throws -> ScreenSnapshot {
@@ -1366,15 +1488,15 @@ final class Agent: ObservableObject {
             completed += 1
             return "Cleared text."
         case .compose(let instruction, let preferredLanguage):
-            guard mode != .local, let key = KeyStore.load(), !key.isEmpty else {
-                return "Add an OpenAI API key in Settings for live translation while typing."
+            guard let cfg = activeRouterConfig() else {
+                return "Configure an AI provider in Settings for live translation while typing."
             }
             phase = .thinking
             let axText = AX.focusedEditableText(pid: focus.pid)
             let existing = axText ?? (dictationTargetPID == focus.pid ? dictationLastTyped : nil)
             recorder.recordRoute("live_dictation", detail: preferredLanguage ?? "inline")
             let composed = try await Router.composeDictation(
-                key, instruction: instruction, existingText: existing,
+                cfg, instruction: instruction, existingText: existing,
                 activeLanguage: preferredLanguage ?? dictationTargetLanguage,
                 appBundle: focus.bundle, recentTurns: recentConversationLines())
             try check(token)
@@ -1647,10 +1769,65 @@ final class Agent: ObservableObject {
         return prefixes.contains(where: { lower.hasPrefix($0) }) || lower.contains(" tell me ") || lower.contains(" how many ")
     }
 
+    /// Visual coaching mode ("Guide"): highlights relevant elements on screen and explains steps — never clicks or types.
+    private func runGuideMode(_ question: String, focus: Focus?, token: UInt64) async throws -> String {
+        recorder.recordRoute("guide", detail: SessionRedactor.sanitize(question))
+        var candidates: [ScreenElement] = []
+        if permissions.screen {
+            if let snap = try? await currentScreenSnapshot(focus: focus, axSeed: [], token: token) {
+                let bounds = shouldIncludeWholeDisplay(for: question, focus: focus) ? focus?.displayBounds : focus?.bounds
+                candidates = ScreenMap.shortlist(snap.elements, command: question, bounds: bounds, focusBounds: focus?.bounds)
+            }
+        } else if let focus, permissions.control, let idx = try? await windowIndex.read(focus) {
+            candidates = ScreenMap.build(ax: idx.items, ocr: [])
+        }
+        // Local zero-cost Guide highlight if no AI provider is configured.
+        guard let cfg = activeRouterConfig() else {
+            if let hit = ScreenMap.matchLocal(command: question, in: candidates) {
+                overlay.guideAnnotate(rect: hit.rect, style: .circle, label: hit.label)
+                lastTurnWasAnswer = true
+                return "Highlighted **\(hit.label)** on screen. (Guide mode never clicks or types.)"
+            }
+            lastTurnWasAnswer = true
+            return "Guide mode is active (read-only). Configure an AI provider in Settings for step-by-step visual coaching, or name a visible button to highlight it locally."
+        }
+        phase = .thinking
+        let reply = try await Router.guide(
+            config: cfg, command: question, appBundle: focus?.bundle, elements: candidates,
+            recentTurns: recentConversationLines(), appNotes: activeAppNotesPrompt(for: focus))
+        try check(token)
+        times.mark(.reply)
+        bill(reply.dollars)
+        var answer = reply.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        var highlighted = 0
+        for call in reply.calls {
+            guard let name = call["name"] as? String, let args = call["arguments"] as? String else { continue }
+            if name == "guide_highlight_element", let callout = GuideCallout.parse(argumentsJSON: args),
+                let el = candidates.first(where: { $0.id == callout.elementID })
+            {
+                overlay.guideAnnotate(rect: el.rect, style: callout.style, label: callout.label)
+                highlighted += 1
+            } else if name == "answer_user",
+                let data = args.data(using: .utf8),
+                let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                let text = obj["answer"] as? String, !text.isEmpty
+            {
+                answer = text
+            }
+        }
+        lastTurnWasAnswer = true
+        completed += 1
+        times.mark(.verified)
+        if !answer.isEmpty { return answer }
+        return highlighted > 0
+            ? "Highlighted \(highlighted) spot\(highlighted == 1 ? "" : "s") on screen. (Guide mode never clicks.)"
+            : "I couldn't spot that control on screen yet."
+    }
+
     /// Text-only screen-map loop (~250–500 ms per round, up to 3 batched steps per round, up to 8 rounds for multi-step research).
     /// Returns nil ONLY if the model asks for a screenshot (`NEED_SCREENSHOT`) so the caller falls back seamlessly to `visual(...)`.
     func screenMapLoop(
-        _ key: String, _ text: String, _ initial: ScreenSnapshot, _ initialFocus: Focus?, _ token: UInt64
+        _ config: RouterConfig, _ text: String, _ initial: ScreenSnapshot, _ initialFocus: Focus?, _ token: UInt64
     ) async throws -> String? {
         var snap = initial
         var focus = initialFocus
@@ -1664,7 +1841,7 @@ final class Agent: ObservableObject {
         for _ in 0..<8 {
             try check(token)
             phase = .thinking
-            log("ScreenMap · " + VisionTier.budget.rawValue)
+            log("ScreenMap · \(config.provider.shortName) (\(config.effectiveModel))")
             let searchBounds = shouldIncludeWholeDisplay(for: text, focus: focus) ? focus?.displayBounds : focus?.bounds
             let candidates = ScreenMap.shortlist(
                 snap.elements, command: text, bounds: searchBounds, focusBounds: focus?.bounds)
@@ -1672,10 +1849,10 @@ final class Agent: ObservableObject {
             guard !candidates.isEmpty || !openApps.isEmpty else {
                 return history.isEmpty ? nil : "No visible controls. Check the result."
             }
-            recorder.recordRoute("screenmap_luna", detail: "\(candidates.count) items")
+            recorder.recordRoute("screenmap_\(config.provider.rawValue)", detail: "\(candidates.count) items")
             let result = try await Router.screenMap(
-                key, command: text, appBundle: focus?.bundle, openApps: openApps,
-                recentTurns: recent, pageText: pageText,
+                config, command: text, appBundle: focus?.bundle, openApps: openApps,
+                recentTurns: recent, pageText: pageText, appNotes: activeAppNotesPrompt(for: focus),
                 elements: candidates, history: history, batch: true, fullAccess: fullAccessMode)
             try check(token)
             times.mark(.reply)
@@ -1842,6 +2019,16 @@ final class Agent: ObservableObject {
             times.mark(.dispatch)
             overlay.pointAt(c.center, label: c.label)
             return "Found \(c.label)."
+        }
+        if executionMode == .dryRun {
+            times.mark(.dispatch)
+            overlay.previewAction(at: c.center, label: c.label)
+            return "Dry run: would act on \(c.label)."
+        }
+        if executionMode == .guide {
+            times.mark(.dispatch)
+            overlay.guideAnnotate(rect: c.rect, style: .circle, label: c.label)
+            return "Highlighted \(c.label) on screen."
         }
         guard control.valid(in: focus) else { return "Control moved or is covered. Try again." }
         let op = control.operation(req.verb)
@@ -2033,6 +2220,20 @@ final class Agent: ObservableObject {
             let a = frame.mapping.toScreen(imageX: floor(x), imageY: floor(y))
             return CGPoint(x: a.x, y: a.y)
         }
+        if executionMode == .dryRun {
+            times.mark(.dispatch)
+            if let point {
+                overlay.previewAction(at: point, label: call.intent.isEmpty ? call.action.summary : call.intent)
+            }
+            return Effect(message: "Dry run: would \(call.action.summary).", observe: false)
+        }
+        if executionMode == .guide {
+            times.mark(.dispatch)
+            if let point {
+                overlay.pointAt(point, label: call.intent.isEmpty ? "Look here" : call.intent)
+            }
+            return Effect(message: "Guide mode: pointed without clicking.", observe: false)
+        }
         if case .pointAt(_, _, let label) = call.action, let point {
             times.mark(.dispatch)
             overlay.pointAt(point, label: label)
@@ -2123,12 +2324,32 @@ final class Agent: ObservableObject {
         if let point { overlay.feedback(point, duration: actionSpeed.pointerDuration) }
         switch call.action {
         case .click(_, _, let button, let count):
-            try await hands.click(at: point!, button: button, count: count, valid: valid)
-        case .move: hands.move(to: point!)
+            if executionMode == .background, button == .left, count == 1, let before,
+                AX.actions(before).contains(kAXPressAction as String),
+                AXUIElementPerformAction(before, kAXPressAction as CFString) == .success
+            {
+                recorder.recordRoute("bg_ax_press", detail: label)
+            } else {
+                try await hands.click(at: point!, button: button, count: count, valid: valid)
+            }
+        case .move:
+            if executionMode != .background { hands.move(to: point!) }
         case .scroll(_, _, let dx, let dy): hands.scroll(at: point!, dx: dx, dy: dy)
         case .typeText(let text):
             let isChat = DictationComposer.isChatApp(bundleID: focus?.bundle)
-            try await hands.type(text, shiftReturnForNewline: isChat, valid: valid)
+            if executionMode == .background, let before,
+                ["AXTextField", "AXTextArea", "AXComboBox"].contains(AX.text(before, "AXRole") ?? ""),
+                let existing = AX.text(before, "AXValue")
+            {
+                let nextVal = existing + text
+                if AXUIElementSetAttributeValue(before, kAXValueAttribute as CFString, nextVal as CFTypeRef) == .success {
+                    recorder.recordRoute("bg_ax_type", detail: "Background AX insert")
+                } else {
+                    try await hands.type(text, shiftReturnForNewline: isChat, valid: valid)
+                }
+            } else {
+                try await hands.type(text, shiftReturnForNewline: isChat, valid: valid)
+            }
             if let pid = focus?.pid {
                 dictationTargetPID = pid
                 dictationUpdatedAt = ProcessInfo.processInfo.systemUptime
@@ -2185,7 +2406,7 @@ final class Agent: ObservableObject {
     }
 
     private func visual(
-        _ key: String, _ text: String, _ initial: Frame, _ initialFocus: Focus?, fullScreen: Bool, _ token: UInt64
+        _ config: RouterConfig, _ text: String, _ initial: Frame, _ initialFocus: Focus?, fullScreen: Bool, _ token: UInt64
     ) async throws -> String {
         var current = initial
         var focus = initialFocus
@@ -2200,25 +2421,28 @@ final class Agent: ObservableObject {
             }
             phase = .thinking
             times.mark(.frame)
-            log("Vision · " + tier.rawValue)
-            recorder.recordRoute(tier == .budget ? "vision_luna" : "vision_terra", detail: tier.rawValue)
+            let activeModel = tier == .budget ? config.effectiveModel : config.effectiveDetailModel
+            log("Vision · \(config.provider.shortName) (\(activeModel))")
+            recorder.recordRoute("vision_\(config.provider.rawValue)", detail: activeModel)
             var activeFrame = current
             var result = try await Router.vision(
-                key, command: text, frame: activeFrame, history: history, tier: tier, batch: allowBatch)
+                config, command: text, frame: activeFrame, history: history, tier: tier, batch: allowBatch,
+                appNotes: activeAppNotesPrompt(for: focus))
             try check(token)
             times.mark(.reply)
             bill(result.dollars)
             if tier.needsDetail(reply: result.text, callCount: result.calls.count) {
                 if strictConfirmations { guard focus?.valid() == true else { throw CancellationError() } }
                 tier = .detail
-                log("More visual detail requested · " + tier.rawValue)
-                recorder.recordRoute("vision_terra", detail: tier.rawValue)
+                log("More visual detail requested · \(config.effectiveDetailModel)")
+                recorder.recordRoute("vision_detail_\(config.provider.rawValue)", detail: config.effectiveDetailModel)
                 let captured = try await capturer.capture(fresh: true)
                 current = fullScreen ? captured : try captured.crop(focus?.bounds)
                 activeFrame = current
                 try check(token)
                 result = try await Router.vision(
-                    key, command: text, frame: activeFrame, history: history, tier: tier, batch: allowBatch)
+                    config, command: text, frame: activeFrame, history: history, tier: tier, batch: allowBatch,
+                    appNotes: activeAppNotesPrompt(for: focus))
                 try check(token)
                 bill(result.dollars)
             }

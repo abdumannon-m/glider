@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 220" width="960" height="220" role="img" aria-label="Glider four execution modes: Drive, Background, Dry-run, and Guide">
+  <defs>
+    <linearGradient id="cardBg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#090f1e"/>
+    </linearGradient>
+  </defs>
+  <rect width="960" height="220" rx="18" fill="#050811"/>
+
+  <!-- Card 1: Drive -->
+  <g transform="translate(18, 18)">
+    <rect width="219" height="184" rx="14" fill="url(#cardBg)" stroke="#3b82f6" stroke-opacity="0.45" stroke-width="1.2"/>
+    <rect x="16" y="16" width="58" height="24" rx="12" fill="#2563eb"/>
+    <text x="45" y="32" text-anchor="middle" fill="#ffffff" font-family="-apple-system, BlinkMacSystemFont, SF Pro Text, sans-serif" font-size="11.5" font-weight="700">Drive</text>
+    <text x="16" y="66" fill="#f8fafc" font-family="-apple-system, BlinkMacSystemFont, SF Pro Text, sans-serif" font-size="14" font-weight="650">Full Hands-Free</text>
+    <text x="16" y="90" fill="#94a3b8" font-family="-apple-system, BlinkMacSystemFont, SF Pro Text, sans-serif" font-size="12">Controls real mouse &amp;</text>
+    <text x="16" y="108" fill="#94a3b8" font-family="-apple-system, BlinkMacSystemFont, SF Pro Text, sans-serif" font-size="12">keyboard across any app.</text>
+    <text x="16" y="138" fill="#7dd3fc" font-family="-apple-system, BlinkMacSystemFont, SF Pro Text, sans-serif" font-size="11" font-weight="500">Move pointer to take over</text>
+    <text x="16" y="156" fill="#64748b" font-family="-apple-system, BlinkMacSystemFont, SF Pro Text, sans-serif" font-size="11">Esc × 2 stops immediately</text>
+  </g>
+
+  <!-- Card 2: Background -->
+  <g transform="translate(253, 18)">
+    <rect width="219" height="184" rx="14" fill="url(#cardBg)" stroke="#10b981" stroke-opacity="0.45" stroke-width="1.2"/>
+    <rect x="16" y="16" width="90" height="24" rx="12" fill="#059669"/>
+    <text x="61" y="32" text-anchor="middle" fill="#ffffff" font-family="-apple-system, BlinkMacSystemFont, SF Pro Text, sans-serif" font-size="11.5" font-weight="700">Background</text>
+    <text x="16" y="66" fill="#f8fafc" font-family="-apple-system, BlinkMacSystemFont, SF Pro Text, sans-serif" font-size="14" font-weight="650">Cursor Stays Put</text>
+    <text x="16" y="90" fill="#94a3b8" font-family="-apple-system, BlinkMacSystemFont, SF Pro Text, sans-serif" font-size="12">Acts through Accessibility</text>
+    <text x="16" y="108" fill="#94a3b8" font-family="-apple-system, BlinkMacSystemFont, SF Pro Text, sans-serif" font-size="12">(AXPress / AXValue) directly.</text>
+    <text x="16" y="138" fill="#6ee7b7" font-family="-apple-system, BlinkMacSystemFont, SF Pro Text, sans-serif" font-size="11" font-weight="500">Keep using your mouse</text>
+    <text x="16" y="156" fill="#64748b" font-family="-apple-system, BlinkMacSystemFont, SF Pro Text, sans-serif" font-size="11">Zero cursor hijacking</text>
+  </g>
+
+  <!-- Card 3: Dry-run -->
+  <g transform="translate(488, 18)">
+    <rect width="219" height="184" rx="14" fill="url(#cardBg)" stroke="#38bdf8" stroke-opacity="0.45" stroke-width="1.2"/>
+    <rect x="16" y="16" width="68" height="24" rx="12" fill="#0284c7"/>
+    <text x="50" y="32" text-anchor="middle" fill="#ffffff" font-family="-apple-system, BlinkMacSystemFont, SF Pro Text, sans-serif" font-size="11.5" font-weight="700">Dry-run</text>
+    <text x="16" y="66" fill="#f8fafc" font-family="-apple-system, BlinkMacSystemFont, SF Pro Text, sans-serif" font-size="14" font-weight="650">Preview Safely</text>
+    <text x="16" y="90" fill="#94a3b8" font-family="-apple-system, BlinkMacSystemFont, SF Pro Text, sans-serif" font-size="12">Flies wing pointer &amp; shows</text>
+    <text x="16" y="108" fill="#94a3b8" font-family="-apple-system, BlinkMacSystemFont, SF Pro Text, sans-serif" font-size="12">dashed target preview ring.</text>
+    <text x="16" y="138" fill="#7dd3fc" font-family="-apple-system, BlinkMacSystemFont, SF Pro Text, sans-serif" font-size="11" font-weight="500">Posts zero clicks or keys</text>
+    <text x="16" y="156" fill="#64748b" font-family="-apple-system, BlinkMacSystemFont, SF Pro Text, sans-serif" font-size="11">Great for testing workflows</text>
+  </g>
+
+  <!-- Card 4: Guide -->
+  <g transform="translate(723, 18)">
+    <rect width="219" height="184" rx="14" fill="url(#cardBg)" stroke="#f59e0b" stroke-opacity="0.45" stroke-width="1.2"/>
+    <rect x="16" y="16" width="58" height="24" rx="12" fill="#d97706"/>
+    <text x="45" y="32" text-anchor="middle" fill="#ffffff" font-family="-apple-system, BlinkMacSystemFont, SF Pro Text, sans-serif" font-size="11.5" font-weight="700">Guide</text>
+    <text x="16" y="66" fill="#f8fafc" font-family="-apple-system, BlinkMacSystemFont, SF Pro Text, sans-serif" font-size="14" font-weight="650">Visual Coaching</text>
+    <text x="16" y="90" fill="#94a3b8" font-family="-apple-system, BlinkMacSystemFont, SF Pro Text, sans-serif" font-size="12">Answers “how do I…?” with</text>
+    <text x="16" y="108" fill="#94a3b8" font-family="-apple-system, BlinkMacSystemFont, SF Pro Text, sans-serif" font-size="12">circles, boxes &amp; arrows.</text>
+    <text x="16" y="138" fill="#fcd34d" font-family="-apple-system, BlinkMacSystemFont, SF Pro Text, sans-serif" font-size="11" font-weight="500">Never clicks or types</text>
+    <text x="16" y="156" fill="#64748b" font-family="-apple-system, BlinkMacSystemFont, SF Pro Text, sans-serif" font-size="11">You stay in complete control</text>
+  </g>
+</svg>

@@ -101,8 +101,11 @@ private final class LatestSurface: NSObject, SCStreamOutput, SCStreamDelegate {
     private var sink: LatestSurface?
     private var screen: CGDirectDisplayID?
     private var size: CGRect = .zero
+    private var activePrivateBundle: String?
     private var generation = 0
     private let context = CIContext(options: [.cacheIntermediates: false])
+    /// When set, Private Mode restricts screen capture exclusively to this single app's windows.
+    var privateBundleID: String?
     nonisolated static var hasPermission: Bool { CGPreflightScreenCaptureAccess() }
     nonisolated static func requestPermission() { _ = CGRequestScreenCaptureAccess() }
     func stop() {
@@ -126,7 +129,7 @@ private final class LatestSurface: NSObject, SCStreamOutput, SCStreamDelegate {
                     displayHeight: bounds.height, imageWidth: image.width, imageHeight: image.height),
                 image: image, display: id)
         }
-        if !fresh, screen == id, bounds == size, let pixel = sink?.current {
+        if !fresh, screen == id, bounds == size, activePrivateBundle == privateBundleID, let pixel = sink?.current {
             var fast: CGImage?
             if VTCreateCGImageFromCVPixelBuffer(pixel, options: nil, imageOut: &fast) == noErr, let fast {
                 return frame(fast)
@@ -134,7 +137,7 @@ private final class LatestSurface: NSObject, SCStreamOutput, SCStreamDelegate {
             let ci = CIImage(cvPixelBuffer: pixel)
             if let img = context.createCGImage(ci, from: ci.extent) { return frame(img) }
         }
-        let restart = screen != id || size != bounds || sink?.stopped == true
+        let restart = screen != id || size != bounds || activePrivateBundle != privateBundleID || sink?.stopped == true
         if restart { stop() }
         let token = generation
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
@@ -142,8 +145,19 @@ private final class LatestSurface: NSObject, SCStreamOutput, SCStreamDelegate {
         guard generation == token, let display = content.displays.first(where: { $0.displayID == id }) else {
             throw CaptureError.noDisplay
         }
-        let me = content.applications.filter { $0.processID == ProcessInfo.processInfo.processIdentifier }
-        let filter = SCContentFilter(display: display, excludingApplications: me, exceptingWindows: [])
+        let filter: SCContentFilter
+        if let lockedBundle = privateBundleID, !lockedBundle.isEmpty {
+            let matching = content.applications.filter {
+                $0.bundleIdentifier.caseInsensitiveCompare(lockedBundle) == .orderedSame
+            }
+            guard !matching.isEmpty else {
+                throw CaptureError.failed("Private mode: open or focus \(lockedBundle) on this display.")
+            }
+            filter = SCContentFilter(display: display, including: matching, exceptingWindows: [])
+        } else {
+            let me = content.applications.filter { $0.processID == ProcessInfo.processInfo.processIdentifier }
+            filter = SCContentFilter(display: display, excludingApplications: me, exceptingWindows: [])
+        }
         let config = SCStreamConfiguration()
         config.width = w
         config.height = h
@@ -165,6 +179,7 @@ private final class LatestSurface: NSObject, SCStreamOutput, SCStreamDelegate {
                 sink = output
                 screen = id
                 size = bounds
+                activePrivateBundle = privateBundleID
                 for _ in 0..<10 where !fresh {
                     if let pixel = output.current {
                         var fast: CGImage?

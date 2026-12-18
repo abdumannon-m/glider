@@ -58,12 +58,43 @@ final class RealtimeConnection: NSObject, URLSessionWebSocketDelegate {
     }
 }
 
-/// The OpenAI key lives in the login Keychain, never in a file.
+/// Provider API keys live in the login Keychain, never in a file.
+/// Falls back to standard environment variables (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, etc.) for CLI/MCP runs.
 enum KeyStore {
-    private static let service = "app.glider.openai"
     private static let account = "default"
 
-    static func load() -> String? {
+    static func load(for provider: AIProvider = .openai) -> String? {
+        if let kc = loadKeychain(service: provider.keychainService), !kc.isEmpty {
+            return kc
+        }
+        if let env = ProcessInfo.processInfo.environment[provider.envVarName]?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !env.isEmpty
+        {
+            return env
+        }
+        return nil
+    }
+
+    /// Checks whether a key is available (Keychain item exists OR env var set) WITHOUT triggering a Keychain secret prompt.
+    static func hasKey(for provider: AIProvider = .openai) -> Bool {
+        if let env = ProcessInfo.processInfo.environment[provider.envVarName]?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !env.isEmpty
+        {
+            return true
+        }
+        return hasKeychainKey(for: provider)
+    }
+
+    static func hasKeychainKey(for provider: AIProvider = .openai) -> Bool {
+        let q: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: provider.keychainService,
+            kSecAttrAccount as String: account, kSecReturnAttributes as String: true,
+        ]
+        var out: CFTypeRef?
+        return SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess
+    }
+
+    private static func loadKeychain(service: String) -> String? {
         let q: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
             kSecAttrAccount as String: account, kSecReturnData as String: true,
@@ -76,18 +107,18 @@ enum KeyStore {
     }
 
     @discardableResult
-    static func save(_ key: String) -> Bool {
-        delete()
+    static func save(_ key: String, for provider: AIProvider = .openai) -> Bool {
+        delete(for: provider)
         let q: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
+            kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: provider.keychainService,
             kSecAttrAccount as String: account, kSecValueData as String: Data(key.utf8),
         ]
         return SecItemAdd(q as CFDictionary, nil) == errSecSuccess
     }
 
-    static func delete() {
+    static func delete(for provider: AIProvider = .openai) {
         let q: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
+            kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: provider.keychainService,
             kSecAttrAccount as String: account,
         ]
         SecItemDelete(q as CFDictionary)

@@ -8,18 +8,31 @@ on:
 
 jobs:
   build-and-test:
-    name: Build & Test (macOS)
+    name: Build, Test & Smoke Check (macOS)
     runs-on: macos-15
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Swift version
-        run: swift --version
+      - name: Shell script syntax check
+        run: |
+          sh -n docs/install.sh
+          sh -n scripts/local-identity.sh
+          bash -n scripts/build-app.sh
+          bash -n scripts/build-dmg.sh
 
       - name: Run GliderCore unit tests
         run: swift test
 
+      - name: Run offline replay safety checks
+        run: bash bench/replay_checks.sh
+
       - name: Build Glider.app bundle (ad-hoc)
         run: GLIDER_ADHOC=1 bash scripts/build-app.sh
+
+      - name: Smoke test CLI (--version, --doctor, --mcp)
+        run: |
+          build/Glider.app/Contents/MacOS/Glider --version
+          build/Glider.app/Contents/MacOS/Glider --doctor --json || true
+          printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}\n{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}\n' | build/Glider.app/Contents/MacOS/Glider --mcp | grep '"id":1'

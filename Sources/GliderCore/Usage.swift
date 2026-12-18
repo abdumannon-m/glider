@@ -15,6 +15,19 @@ public enum Pricing {
             let cost = Double(max(0, input - cached - writes)) * rate + Double(cached) * (luna ? 0.01 : 0.05)
             return (cost + Double(writes) * rate * 1.25 + Double(output) * rate * 5) / 1e6
         }
+        let low = model.lowercased()
+        if low.contains("claude-haiku") {
+            return (Double(max(0, input - cached)) * 0.8 + Double(cached) * 0.08 + Double(output) * 4.0) / 1e6
+        }
+        if low.contains("claude-sonnet") {
+            return (Double(max(0, input - cached)) * 3.0 + Double(cached) * 0.3 + Double(output) * 15.0) / 1e6
+        }
+        if low.contains("gemini") && low.contains("flash") {
+            return (Double(max(0, input - cached)) * 0.15 + Double(cached) * 0.0375 + Double(output) * 0.6) / 1e6
+        }
+        if low.contains("gemini") && low.contains("pro") {
+            return (Double(max(0, input - cached)) * 1.25 + Double(cached) * 0.3125 + Double(output) * 10.0) / 1e6
+        }
         guard model == "gpt-realtime-2.1" || model == "gpt-realtime-2.1-mini",
             let out = usage["output_token_details"] as? [String: Any]
         else { return nil }

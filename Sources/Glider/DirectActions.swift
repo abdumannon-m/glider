@@ -270,11 +270,11 @@ extension Agent {
             try await Task.sleep(for: .milliseconds(1350))
             try check(token)
             let newFocus = Focus()
-            if permissions.screen, let key = KeyStore.load(), !key.isEmpty, mode == .budget {
+            if permissions.screen, let cfg = activeRouterConfig(), mode == .budget {
                 screenSnapshot = nil
                 if let snap = try? await currentScreenSnapshot(focus: newFocus, axSeed: [], token: token),
                     let reply = try await screenMapLoop(
-                        key, "Click and play the top video matching \(query)", snap, newFocus, token)
+                        cfg, "Click and play the top video matching \(query)", snap, newFocus, token)
                 {
                     return reply
                 }

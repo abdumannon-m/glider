@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   release:
-    name: Build & Publish macOS Release
+    name: Build & Publish macOS Release (DMG + ZIP + SHA256SUMS)
     runs-on: macos-15
 
     steps:
@@ -23,13 +23,14 @@ jobs:
       - name: Build Glider.app (ad-hoc signed)
         run: GLIDER_ADHOC=1 bash scripts/build-app.sh
 
-      - name: Package release zip
-        run: |
-          TAG="${GITHUB_REF_NAME}"
-          ditto -c -k --sequesterRsrc --keepParent build/Glider.app "build/Glider-${TAG}-macos.zip"
+      - name: Package DMG, ZIP, and SHA256SUMS
+        run: bash scripts/build-dmg.sh "${GITHUB_REF_NAME}"
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: build/Glider-*-macos.zip
+          files: |
+            build/Glider-macOS.dmg
+            build/Glider-*-macos.zip
+            build/SHA256SUMS
           generate_release_notes: true

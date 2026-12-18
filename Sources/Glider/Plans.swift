@@ -38,9 +38,9 @@ extension Agent {
                 try check(token)
                 times.mark(.reply)
             }
-            if selected == nil, allowCloudModel, mode == .budget, let key = KeyStore.load() {
-                recorder.recordRoute("luna_selector", detail: "gpt-6-luna")
-                let reply = try await decision.cloud(key)
+            if selected == nil, allowCloudModel, mode == .budget, let cfg = activeRouterConfig() {
+                recorder.recordRoute("selector", detail: "\(cfg.provider.rawValue):\(cfg.effectiveModel)")
+                let reply = try await decision.cloud(cfg)
                 try check(token)
                 bill(reply.dollars)
                 times.mark(.reply)

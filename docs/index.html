@@ -3,10 +3,10 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Glider — Open-Source Voice-First macOS Assistant</title>
+    <title>Glider 1.0 — Pure-Swift Open-Source Voice Assistant for macOS</title>
     <meta
       name="description"
-      content="Glider is an open-source, voice-first macOS assistant and alternative to Skydive. Local-first, MIT-licensed, and open to community improvements."
+      content="Glider is a 2.4 MB pure-Swift open-source voice-first macOS assistant — an ultra-light alternative to Skydive and Freefall that works with any AI model or 100% locally."
     />
     <link rel="icon" type="image/png" href="assets/glider-logo.png" />
     <link rel="stylesheet" href="styles.css" />
@@ -17,7 +17,7 @@
         <a class="brand" href="index.html">
           <img src="assets/glider-logo.png" alt="Glider logo" />
           <span>Glider</span>
-          <span class="brand-tag">Open Source</span>
+          <span class="brand-tag">v1.0 · MIT</span>
         </a>
         <nav class="nav" aria-label="Primary">
           <a href="index.html" class="active" aria-current="page">Overview</a>
@@ -33,62 +33,79 @@
         <section class="reveal reveal-1">
           <div class="eyebrow">
             <span class="eyebrow-dot" aria-hidden="true"></span>
-            MIT Open Source · macOS 14+ · Native Swift
+            2.4 MB Native Swift DMG · Zero Python · Apple Silicon &amp; Intel · Any AI Model
           </div>
-          <h1>Voice-first control for macOS.<br />Open source, local first.</h1>
+          <h1>Talk, and your Mac glides.<br />Pure Swift, open source.</h1>
           <p class="lead">
-            <strong>Glider</strong> is the open-source alternative to Skydive. Split windows, launch apps, stream
-            multi-step commands, read &amp; summarize pages, and dictate across languages — free locally on your Mac,
-            with optional Bring-Your-Own-Key AI superpowers.
+            <strong>Glider</strong> is the ultra-light, open-source alternative to Skydive and Freefall. Control
+            windows, apps, tabs, dictation, and visual tasks using <strong>OpenAI, Claude, Gemini, OpenRouter, local
+            Ollama</strong>, or <strong>100% offline ($0)</strong> — with 4 safety modes and a built-in Swift MCP
+            server.
           </p>
           <div class="btn-row" style="margin-top: 24px">
-            <a class="btn btn-primary" href="https://github.com/abdumannon-m/glider">
+            <a class="btn btn-primary" href="https://github.com/abdumannon-m/glider/releases/latest/download/Glider-macOS.dmg">
+              Download DMG (2.4 MB)
+            </a>
+            <a class="btn btn-secondary" href="https://github.com/abdumannon-m/glider">
               View on GitHub
             </a>
-            <a class="btn btn-secondary" href="feedback.html">
+            <a class="btn btn-ghost" href="feedback.html">
               Share Feedback &amp; Ideas
-            </a>
-            <a class="btn btn-ghost" href="https://github.com/abdumannon-m/glider/releases">
-              Download Releases
             </a>
           </div>
         </section>
 
+        <section class="section-tight reveal reveal-2">
+          <img
+            src="assets/glider-hero.svg"
+            alt="Glider floating voice island, traveling blue border beam, split-screen windows, and gliding wing pointer"
+            style="width: 100%; height: auto; border-radius: 18px; border: 1px solid var(--border); display: block"
+          />
+        </section>
+
         <section class="section reveal reveal-2">
-          <h2>Run Glider in 3 Commands</h2>
+          <h2>Install in One Line (SHA-256 Verified, No sudo)</h2>
           <p class="muted small" style="margin: 0 0 14px">
-            Requires macOS 14+ and Swift 5.10+ (Xcode Command Line Tools). Works out of the box with no API key.
+            Verifies <code>SHA256SUMS</code> before mounting, installs <code>Glider.app</code> (macOS 14+, Apple
+            Silicon &amp; Intel), and opens the guided setup wizard.
           </p>
           <div class="code-box">
             <button type="button" class="copy-mini" id="copy-cmd">Copy</button>
-            <pre><code id="install-cmd">git clone https://github.com/abdumannon-m/glider.git
-cd glider
-bash scripts/build-app.sh &amp;&amp; open build/Glider.app</code></pre>
+            <pre><code id="install-cmd">curl -fsSL https://abdumannon-m.github.io/glider/install.sh | sh</code></pre>
           </div>
         </section>
 
         <section class="section reveal reveal-3">
-          <h2>Built for Speed, Clarity &amp; Trust</h2>
+          <h2>Four Modes. Total Control.</h2>
+          <img
+            src="assets/glider-modes.svg"
+            alt="Four execution modes: Drive, Background, Dry-run, and Guide"
+            style="width: 100%; height: auto; border-radius: 16px; border: 1px solid var(--border); display: block; margin-top: 12px"
+          />
+        </section>
+
+        <section class="section reveal reveal-3">
+          <h2>Why Pure Native Swift Wins on macOS</h2>
           <div class="grid-3" style="margin-top: 14px">
             <div class="card">
-              <h3>Local-First ($0 Everyday)</h3>
+              <h3>2.4 MB · Zero Daemon</h3>
               <p class="muted small" style="margin: 0">
-                App launching, split-screen tiling, media keys, tab switching, scrolling, and Accessibility/OCR clicks
-                run locally in under 20 ms without touching any server.
+                No Python <code>.venv</code>, no local WebSocket server to desync, no 300 MB ONNX bundle — instant
+                startup on both Apple Silicon and Intel Macs.
               </p>
             </div>
             <div class="card">
-              <h3>Real-Time Streaming</h3>
+              <h3>Any Model + Native MCP</h3>
               <p class="muted small" style="margin: 0">
-                Speak multi-step commands naturally — safe leading actions start executing while you finish the
-                sentence, and follow-ups queue seamlessly.
+                Plug in OpenAI, Claude, Gemini, OpenRouter, Ollama, or LM Studio — or stay 100% local ($0). Includes
+                <code>Glider --mcp</code> for Claude Code, Codex &amp; Cursor.
               </p>
             </div>
             <div class="card">
-              <h3>Privacy by Default</h3>
+              <h3>Privacy &amp; Speed First</h3>
               <p class="muted small" style="margin: 0">
-                Zero telemetry, macOS Keychain-only API key storage, opt-in local session logs (off by default), and
-                double-Esc emergency stop.
+                Mid-sentence streaming executes safe leading clauses while you talk. Private Single-App Mode, Per-App
+                Notes, opt-in logging, and <code>Esc×2</code> instant stop.
               </p>
             </div>
           </div>
@@ -99,7 +116,7 @@ bash scripts/build-app.sh &amp;&amp; open build/Glider.app</code></pre>
             <div style="max-width: 540px">
               <h2 style="margin-bottom: 6px">We're Open to Improvements &amp; PRs</h2>
               <p class="muted small" style="margin: 0">
-                Have a feature idea, spotted a rough edge, or want to add a new language or AI provider? Use our
+                Have a feature idea, spotted a rough edge, or want to add a new language or provider? Use our
                 dedicated Feedback page, email <strong>abdumannonmurodiy@gmail.com</strong>, or open a Pull Request on
                 GitHub and we'll take it from there.
               </p>
@@ -117,10 +134,11 @@ bash scripts/build-app.sh &amp;&amp; open build/Glider.app</code></pre>
 
     <footer class="site-footer">
       <div class="container footer-inner">
-        <span>Glider · Open-source alternative to Skydive · MIT License</span>
+        <span>Glider 1.0 · Pure-Swift open-source alternative to Skydive · MIT License</span>
         <div class="footer-links">
           <a href="feedback.html">Feedback Page</a>
           <a href="https://github.com/abdumannon-m/glider">GitHub</a>
+          <a href="https://github.com/abdumannon-m/glider/blob/main/BENCHMARKS.md">Benchmarks</a>
           <a href="https://github.com/abdumannon-m/glider/blob/main/SECURITY.md">Security</a>
           <a href="mailto:abdumannonmurodiy@gmail.com?subject=Glider%20Feedback">Email</a>
         </div>

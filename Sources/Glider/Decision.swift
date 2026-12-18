@@ -52,9 +52,9 @@ struct Decision {
         #endif
         return nil
     }
-    func cloud(_ key: String) async throws -> ModelReply {
+    func cloud(_ config: RouterConfig) async throws -> ModelReply {
         try await Router.ask(
-            key: key, model: "gpt-6-luna", input: [["type": "input_text", "text": prompt]],
+            config: config, model: config.effectiveModel, input: [["type": "input_text", "text": prompt]],
             instructions: Self.instructions)
     }
 }

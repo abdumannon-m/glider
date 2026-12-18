@@ -47,19 +47,54 @@ final class InputWatcher {
     }
 }
 
-/// A system-wide shortcut (Control+Option+Space) to show Glider and start or stop it.
+/// A configurable system-wide shortcut (default Control+Option+Space) supporting both Toggle and Push-to-Talk.
 final class Hotkey {
     private var ref: EventHotKeyRef?
-    private static var action: (() -> Void)?
+    private static var onPress: (() -> Void)?
+    private static var onRelease: (() -> Void)?
+    private static var handlerInstalled = false
+    private(set) var config: HotkeyConfig
 
-    init(action: @escaping () -> Void) {
-        Hotkey.action = action
-        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-        InstallEventHandler(GetApplicationEventTarget(), { _, _, _ in
-            DispatchQueue.main.async { Hotkey.action?() }
-            return noErr
-        }, 1, &spec, nil, nil)
+    init(config: HotkeyConfig = .defaultToggle, onPress: @escaping () -> Void, onRelease: @escaping () -> Void = {}) {
+        self.config = config
+        Hotkey.onPress = onPress
+        Hotkey.onRelease = onRelease
+        if !Hotkey.handlerInstalled {
+            Hotkey.handlerInstalled = true
+            var specs = [
+                EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)),
+                EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyReleased)),
+            ]
+            InstallEventHandler(GetApplicationEventTarget(), { _, event, _ in
+                let kind = GetEventKind(event)
+                DispatchQueue.main.async {
+                    if kind == UInt32(kEventHotKeyPressed) {
+                        Hotkey.onPress?()
+                    } else if kind == UInt32(kEventHotKeyReleased) {
+                        Hotkey.onRelease?()
+                    }
+                }
+                return noErr
+            }, 2, &specs, nil, nil)
+        }
+        register(config)
+    }
+
+    func update(_ newConfig: HotkeyConfig) {
+        config = newConfig
+        register(newConfig)
+    }
+
+    private func register(_ cfg: HotkeyConfig) {
+        if let ref {
+            UnregisterEventHotKey(ref)
+            self.ref = nil
+        }
         let id = EventHotKeyID(signature: OSType(0x474C_4944), id: 1)
-        RegisterEventHotKey(UInt32(kVK_Space), UInt32(controlKey | optionKey), id, GetApplicationEventTarget(), 0, &ref)
+        RegisterEventHotKey(cfg.keyCode, cfg.modifiers, id, GetApplicationEventTarget(), 0, &ref)
+    }
+
+    deinit {
+        if let ref { UnregisterEventHotKey(ref) }
     }
 }

@@ -16,6 +16,8 @@ final class GliderPanel: NSPanel {
 final class PanelUIState: ObservableObject {
     @Published var hovered = false
     @Published var settingsOpen = false
+    @Published var typingOpen = false
+    var onOpenOnboarding: (() -> Void)?
     /// The part of the panel that is actually drawn, in window coordinates (top-left origin).
     var hitRect: CGRect = .zero
     /// The island itself. Only hovering here opens the card; the pill and reply bubble just take clicks.
@@ -131,6 +133,8 @@ struct PanelView: View {
     @State private var askedAt = Date()
     @State private var replyShown = false
     @State private var replyTimer: Task<Void, Never>?
+    @State private var typedCommand = ""
+    @FocusState private var typedFieldFocused: Bool
 
     private var isVoiceLive: Bool {
         agent.dictating || (agent.mode == .live && agent.isOn && agent.phase == .listening && agent.micOn)
@@ -142,6 +146,7 @@ struct PanelView: View {
             || !agent.permissions.allGood
             || !agent.listedControls.isEmpty
             || uiState.settingsOpen
+            || uiState.typingOpen
     }
 
     private var isExpanded: Bool {
@@ -373,31 +378,58 @@ struct PanelView: View {
             .animation(isExpanded ? openMotion : closeMotion, value: isExpanded)
             .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: layoutKey)
             .animation(.easeOut(duration: 0.3), value: isWorking)
-            .sheet(isPresented: $uiState.settingsOpen) { SettingsView().environmentObject(agent) }
+            .sheet(isPresented: $uiState.settingsOpen) {
+                SettingsView(onOpenOnboarding: {
+                    uiState.settingsOpen = false
+                    uiState.onOpenOnboarding?()
+                })
+                .environmentObject(agent)
+            }
             .onAppear { agent.refreshPermissions() }
             .onChange(of: uiState.settingsOpen) { _, open in
-                if let panel = NSApp.windows.first(where: { $0 is GliderPanel }) as? GliderPanel {
-                    panel.allowKey = open || agent.pending != nil
-                    if open {
-                        panel.makeKey()
-                    } else if agent.pending == nil && panel.isKeyWindow {
-                        panel.resignKey()
-                    }
-                }
+                syncPanelKeyWindow(needsKey: open || uiState.typingOpen || agent.pending != nil)
                 if !open { uiState.onHitRectChange?() }
             }
+            .onChange(of: uiState.typingOpen) { _, open in
+                syncPanelKeyWindow(needsKey: open || uiState.settingsOpen || agent.pending != nil)
+                if open {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { typedFieldFocused = true }
+                } else {
+                    typedFieldFocused = false
+                    uiState.onHitRectChange?()
+                }
+            }
             .onChange(of: agent.pending?.id) { _, id in
-                let panel = NSApp.windows.first { $0 is GliderPanel } as? GliderPanel
                 if id == nil {
-                    panel?.allowKey = uiState.settingsOpen
-                    if !uiState.settingsOpen && panel?.isKeyWindow == true { panel?.resignKey() }
+                    syncPanelKeyWindow(needsKey: uiState.settingsOpen || uiState.typingOpen)
                 } else {
                     askedAt = Date()
-                    panel?.allowKey = true
-                    panel?.makeKey()
+                    syncPanelKeyWindow(needsKey: true)
                     AccessibilityNotification.Announcement("Glider needs approval. Return allows, Escape declines.").post()
                 }
             }
+    }
+
+    private func syncPanelKeyWindow(needsKey: Bool) {
+        guard let panel = NSApp.windows.first(where: { $0 is GliderPanel }) as? GliderPanel else { return }
+        panel.allowKey = needsKey
+        if needsKey {
+            panel.makeKey()
+        } else if panel.isKeyWindow {
+            panel.resignKey()
+        }
+    }
+
+    private func submitTypedCommand() {
+        let cleaned = typedCommand.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else {
+            uiState.typingOpen = false
+            return
+        }
+        typedCommand = ""
+        uiState.typingOpen = false
+        syncPanelKeyWindow(needsKey: false)
+        agent.send(text: cleaned)
     }
 
     private func reportDrawn(_ r: CGRect) {
@@ -465,7 +497,10 @@ struct PanelView: View {
     }
 
     private var controlsSide: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 5) {
+            iconButton(uiState.typingOpen ? "keyboard.fill" : "keyboard", help: "Type a command") {
+                uiState.typingOpen.toggle()
+            }
             iconButton("gearshape", help: "Settings") { uiState.settingsOpen = true }
             if isWorking {
                 if !agent.dictating && agent.mode != .live && !agent.demoRunning
@@ -480,7 +515,7 @@ struct PanelView: View {
             } else {
                 Button(action: { agent.start() }) { Label("Start", systemImage: "mic.fill") }
                     .buttonStyle(IslandPill(fill: Color(red: 0.11, green: 0.42, blue: 0.85)))
-                    .help("Start talking (Control+Option+Space)")
+                    .help("Start talking (\(agent.hotkeyConfig.displayString))")
             }
         }
     }
@@ -502,6 +537,19 @@ struct PanelView: View {
                         .help("Finish speaking and run now")
                 }
             }
+            if uiState.typingOpen {
+                HStack(spacing: 6) {
+                    TextField("Type a command or question…", text: $typedCommand)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 12.5))
+                        .focused($typedFieldFocused)
+                        .onSubmit { submitTypedCommand() }
+                        .onExitCommand { uiState.typingOpen = false }
+                    Button("Run") { submitTypedCommand() }
+                        .buttonStyle(IslandPill(fill: Color.accentBlue))
+                        .disabled(typedCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
             if let mutedDevice = agent.inputMutedDevice { mutedMicRow(mutedDevice) }
             if !agent.permissions.allGood { permissionRow }
 
@@ -511,11 +559,46 @@ struct PanelView: View {
                     .foregroundStyle(.primary.opacity(0.9))
                     .lineLimit(3)
                     .fixedSize(horizontal: false, vertical: true)
-            } else if !agent.isOn && !agent.demoRunning {
-                Text("Click the logo or press ⌃⌥Space to talk · Esc twice to stop")
+            } else if !agent.isOn && !agent.demoRunning && !uiState.typingOpen {
+                Text("Click orb or \(agent.hotkeyConfig.displayString) to talk · Esc twice to stop")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+            }
+
+            // Compact 4-mode switcher + active AI provider / Private-mode pill
+            if agent.pending == nil {
+                HStack(spacing: 5) {
+                    ForEach(ExecutionMode.allCases) { m in
+                        let selected = agent.executionMode == m
+                        Button(m.shortLabel) { agent.executionMode = m }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
+                            .foregroundStyle(selected ? .white : .secondary)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(
+                                Capsule().fill(selected ? Color.accentBlue : Color.primary.opacity(0.08))
+                            )
+                            .help(m.summary)
+                    }
+                    Spacer(minLength: 4)
+                    if !agent.privateModeBundleID.isEmpty {
+                        Label(agent.privateModeAppName.isEmpty ? "Private" : agent.privateModeAppName, systemImage: "lock.fill")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.orange)
+                            .lineLimit(1)
+                            .help("Private Mode: only capturing \(agent.privateModeAppName)")
+                    } else {
+                        Text(agent.activeProviderBadge)
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule().strokeBorder(Color.secondary.opacity(0.3), lineWidth: 0.75))
+                            .help("Active AI backend (change in Settings)")
+                    }
+                }
             }
 
             if !agent.listedControls.isEmpty {
@@ -783,15 +866,32 @@ private struct OrbPressStyle: ButtonStyle {
 struct SettingsView: View {
     @EnvironmentObject var agent: Agent
     @Environment(\.dismiss) private var dismiss
+    var onOpenOnboarding: (() -> Void)? = nil
     @AppStorage("showActivityLog") private var showActivityLog = false
+    @State private var provider: AIProvider = .openai
     @State private var key = ""
-    @State private var hasKey = KeyStore.load() != nil
+    @State private var hasKey = KeyStore.hasKey(for: .openai)
+    @State private var customModel = ""
+    @State private var customDetailModel = ""
+    @State private var customBaseURL = ""
+    @State private var pingStatus = ""
+    @State private var pingOK: Bool?
+    @State private var pinging = false
+    @State private var executionMode: ExecutionMode = .drive
     @State private var speed: Agent.ActionSpeed = .fast
     @State private var speechLanguage: SpeechLanguage = .english
     @State private var wakeWordRequired = false
     @State private var continuousVoice = true
     @State private var autoFinish = true
     @State private var speakResults = false
+    @State private var preferOfflineTTS = false
+    @State private var hotkeyPresetIndex = 0
+    @State private var isPushToTalk = false
+    @State private var privateBundle = ""
+    @State private var privateAppName = ""
+    @State private var appNotesEnabled = true
+    @State private var noteAppInput = ""
+    @State private var noteTextInput = ""
     @State private var primeVision = true
     @State private var preferDetail = false
     @State private var confirmEveryAction = false
@@ -801,6 +901,7 @@ struct SettingsView: View {
     @State private var mode: Engine = .budget
     @State private var model = ""
     @State private var voice = ""
+    @State private var showPrivacy = false
     @State private var showAdvanced = false
 
     private var speedDescription: String {
@@ -833,6 +934,19 @@ struct SettingsView: View {
         }
     }
 
+    private var runningRegularApps: [(bundle: String, name: String)] {
+        let apps = NSWorkspace.shared.runningApplications.compactMap { app -> (String, String)? in
+            guard app.activationPolicy == .regular,
+                let b = app.bundleIdentifier, !b.isEmpty,
+                b != Bundle.main.bundleIdentifier,
+                let n = app.localizedName, !n.isEmpty
+            else { return nil }
+            return (b, n)
+        }
+        var seen = Set<String>()
+        return apps.filter { seen.insert($0.0).inserted }.sorted { $0.1.localizedCaseInsensitiveCompare($1.1) == .orderedAscending }
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
@@ -847,9 +961,29 @@ struct SettingsView: View {
                             .frame(width: 24, height: 24)
                             .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                     }
-                    Text("Glider Settings").font(.headline)
+                    Text("Glider 1.0 Settings").font(.headline)
+                    Spacer()
+                    if let onOpenOnboarding {
+                        Button("Setup Wizard") { onOpenOnboarding() }
+                            .controlSize(.small)
+                    }
                 }
 
+                // 1. Execution Mode (Drive / Background / Dry-run / Guide)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Execution mode").font(.system(size: 12.5, weight: .semibold))
+                    Picker("Execution mode", selection: $executionMode) {
+                        ForEach(ExecutionMode.allCases) { Text($0.rawValue).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    Text(executionMode.summary)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                // 2. Speed & Confirmation
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Speed & confirmation").font(.system(size: 12.5, weight: .semibold))
                     Picker("Speed", selection: $speed) {
@@ -863,31 +997,176 @@ struct SettingsView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
-                VStack(alignment: .leading, spacing: 6) {
-                    Toggle("Speak answers out loud (natural voice)", isOn: $speakResults)
-                    Toggle("Require “Hey Glider” wake word", isOn: $wakeWordRequired)
-                }
-                .font(.system(size: 12.5))
+                Divider()
 
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("OpenAI API key (optional)").font(.system(size: 12.5, weight: .semibold))
+                // 3. Multi-Provider AI Brain (Any Model)
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("AI Provider (optional — local basics are $0)").font(.system(size: 12.5, weight: .semibold))
+                        Spacer()
+                        if provider.isLocal {
+                            Text("100% Local")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(.green)
+                        }
+                    }
+                    Picker("Provider", selection: $provider) {
+                        ForEach(AIProvider.allCases) { p in
+                            Text(p.displayName).tag(p)
+                        }
+                    }
+                    .labelsHidden()
+                    .onChange(of: provider) { _, next in
+                        key = ""
+                        hasKey = KeyStore.hasKey(for: next)
+                        pingStatus = ""
+                        pingOK = nil
+                    }
+
                     SecureField(
-                        hasKey ? "Saved in Keychain. Paste a new key to replace it." : "sk-…",
+                        hasKey ? "Saved in Keychain (\(provider.shortName)). Paste to replace." : provider.keyPlaceholder,
                         text: $key)
-                    Text(
-                        "Simple apps, websites, scrolling, and visible buttons work free on your Mac. Add an API key for multi-step voice tasks."
-                    )
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+
+                    HStack(spacing: 8) {
+                        TextField("Model (default: \(provider.defaultModel))", text: $customModel)
+                        Button(pinging ? "Testing…" : "Test") {
+                            Task {
+                                pinging = true
+                                pingStatus = ""
+                                let activeKey = key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                    ? (KeyStore.load(for: provider) ?? "")
+                                    : key.trimmingCharacters(in: .whitespacesAndNewlines)
+                                let cfg = RouterConfig(
+                                    provider: provider, apiKey: activeKey,
+                                    model: customModel, detailModel: customDetailModel, baseURL: customBaseURL)
+                                let res = await Router.ping(config: cfg)
+                                pingOK = res.ok
+                                pingStatus = res.detail
+                                pinging = false
+                            }
+                        }
+                        .controlSize(.small)
+                        .disabled(pinging || (provider.requiresAPIKey && key.isEmpty && !hasKey))
+                    }
+
+                    if provider == .ollama || provider == .lmstudio || provider == .custom {
+                        TextField("Base URL (default: \(provider.defaultBaseURL))", text: $customBaseURL)
+                            .font(.system(size: 11.5, design: .monospaced))
+                    }
+
+                    if !pingStatus.isEmpty {
+                        Text(pingStatus)
+                            .font(.system(size: 11))
+                            .foregroundStyle(pingOK == true ? .green : .red)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    Text(provider.privacySummary)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
 
                 Divider()
 
+                // 4. Voice, Hotkey & Spoken Replies
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("Global shortcut").font(.system(size: 12.5, weight: .semibold))
+                        Spacer()
+                        Picker("Shortcut", selection: $hotkeyPresetIndex) {
+                            ForEach(Array(HotkeyConfig.presets.enumerated()), id: \.offset) { idx, item in
+                                Text(item.name).tag(idx)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 170)
+                    }
+                    Toggle("Push-to-talk (hold shortcut to speak, release to run)", isOn: $isPushToTalk)
+                    Toggle("Speak answers out loud", isOn: $speakResults)
+                    if speakResults {
+                        Toggle("Use free offline macOS voice (no API key)", isOn: $preferOfflineTTS)
+                            .padding(.leading, 16)
+                    }
+                    Toggle("Require “Hey Glider” wake word", isOn: $wakeWordRequired)
+                }
+                .font(.system(size: 12.5))
+
+                Divider()
+
+                // 5. Privacy & Per-App Notes
+                DisclosureGroup("Privacy & Per-App Notes", isExpanded: $showPrivacy) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Private single-app mode").font(.system(size: 12, weight: .semibold))
+                            Picker("Private app", selection: $privateBundle) {
+                                Text("Off (Whole display)").tag("")
+                                ForEach(runningRegularApps, id: \.bundle) { app in
+                                    Text(app.name).tag(app.bundle)
+                                }
+                            }
+                            .labelsHidden()
+                            .onChange(of: privateBundle) { _, bid in
+                                privateAppName = runningRegularApps.first(where: { $0.bundle == bid })?.name ?? ""
+                            }
+                            Text("When locked to one app, Glider captures only that app's windows and refuses to switch elsewhere.")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+
+                        Divider()
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            Toggle("Send per-app notes when active", isOn: $appNotesEnabled)
+                                .font(.system(size: 12, weight: .semibold))
+                            Text("Custom style notes (e.g. Mail signature) are sent only when that app is frontmost and never bypass confirmations.")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+
+                            HStack(spacing: 6) {
+                                TextField("App (e.g. Mail)", text: $noteAppInput).frame(width: 110)
+                                TextField("Note (e.g. Sign emails 'Best, Sam')", text: $noteTextInput)
+                                Button("Add") {
+                                    if agent.appNotes.addNote(noteTextInput, forApp: noteAppInput) {
+                                        agent.saveAppNotes()
+                                        noteTextInput = ""
+                                    }
+                                }
+                                .controlSize(.small)
+                                .disabled(noteAppInput.trimmingCharacters(in: .whitespaces).isEmpty || noteTextInput.trimmingCharacters(in: .whitespaces).isEmpty)
+                            }
+
+                            ForEach(agent.appNotes.entries.keys.sorted(), id: \.self) { appKey in
+                                if let list = agent.appNotes.entries[appKey] {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        ForEach(Array(list.enumerated()), id: \.offset) { idx, note in
+                                            HStack(alignment: .top, spacing: 6) {
+                                                Text("\(appKey):").font(.system(size: 11, weight: .semibold))
+                                                Text(note).font(.system(size: 11)).foregroundStyle(.secondary)
+                                                Spacer()
+                                                Button("×") {
+                                                    agent.appNotes.removeNote(at: idx, forApp: appKey)
+                                                    agent.saveAppNotes()
+                                                }
+                                                .buttonStyle(.plain)
+                                                .foregroundStyle(.secondary)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .padding(.top, 8)
+                }
+                .font(.system(size: 12.5, weight: .medium))
+
                 DisclosureGroup("Advanced", isExpanded: $showAdvanced) {
                     VStack(alignment: .leading, spacing: 10) {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("Mode").font(.system(size: 12, weight: .medium))
+                            Text("Engine").font(.system(size: 12, weight: .medium))
                             Picker("Mode", selection: $mode) {
                                 ForEach(Engine.allCases, id: \.self) { Text(modeLabel($0)).tag($0) }
                             }
@@ -926,7 +1205,9 @@ struct SettingsView: View {
                             Toggle("Confirm every click", isOn: $confirmEveryAction)
                             Toggle("Prepare screen text while speaking", isOn: $primeVision)
                             if mode == .budget {
-                                Toggle("Start visual tasks with Terra", isOn: $preferDetail)
+                                Toggle("Start visual tasks with high-detail model (\(provider.defaultDetailModel))", isOn: $preferDetail)
+                                TextField("Detail model override (optional)", text: $customDetailModel)
+                                    .font(.system(size: 11.5))
                             }
                             Toggle("Use Apple on-device model for unmatched controls", isOn: $apple)
                             HStack {
@@ -987,8 +1268,8 @@ struct SettingsView: View {
 
                 HStack {
                     if hasKey {
-                        Button("Remove key", role: .destructive) {
-                            KeyStore.delete()
+                        Button("Remove \(provider.shortName) key", role: .destructive) {
+                            KeyStore.delete(for: provider)
                             hasKey = false
                         }
                     }
@@ -996,19 +1277,31 @@ struct SettingsView: View {
                     Button("Cancel") { dismiss() }
                     Button("Save") {
                         if !key.isEmpty {
-                            hasKey = KeyStore.save(key.trimmingCharacters(in: .whitespacesAndNewlines))
+                            hasKey = KeyStore.save(key.trimmingCharacters(in: .whitespacesAndNewlines), for: provider)
                         }
                         if agent.isOn { agent.stop() }
+                        agent.aiProvider = provider
+                        agent.customModel = customModel.trimmingCharacters(in: .whitespacesAndNewlines)
+                        agent.customDetailModel = customDetailModel.trimmingCharacters(in: .whitespacesAndNewlines)
+                        agent.customBaseURL = customBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+                        agent.executionMode = executionMode
                         agent.actionSpeed = speed
                         agent.speechLanguage = speechLanguage
                         agent.wakeWordRequired = wakeWordRequired
                         agent.continuousVoice = continuousVoice
                         agent.autoFinish = autoFinish
                         agent.speakResults = speakResults
+                        agent.preferOfflineTTS = preferOfflineTTS
                         agent.primeVision = primeVision
                         agent.preferDetail = preferDetail
                         agent.confirmEveryAction = confirmEveryAction
                         agent.sessionRecordingEnabled = sessionRecording
+                        agent.privateModeBundleID = privateBundle
+                        agent.privateModeAppName = privateAppName
+                        agent.appNotesEnabled = appNotesEnabled
+                        var chosenHotkey = HotkeyConfig.presets[min(hotkeyPresetIndex, HotkeyConfig.presets.count - 1)].config
+                        chosenHotkey.isPushToTalk = isPushToTalk
+                        agent.hotkeyConfig = chosenHotkey
                         UserDefaults.standard.set(speechLanguage.rawValue, forKey: "speechLanguage")
                         for (name, value) in [
                             ("continuousVoice", continuousVoice),
@@ -1045,9 +1338,15 @@ struct SettingsView: View {
             }
             .padding(18)
         }
-        .frame(width: 440)
-        .frame(maxHeight: 520)
+        .frame(width: 470)
+        .frame(maxHeight: 590)
         .onAppear {
+            provider = agent.aiProvider
+            hasKey = KeyStore.hasKey(for: provider)
+            customModel = agent.customModel
+            customDetailModel = agent.customDetailModel
+            customBaseURL = agent.customBaseURL
+            executionMode = agent.executionMode
             speed = agent.actionSpeed
             speechLanguage = agent.speechLanguage
             wakeWordRequired = agent.wakeWordRequired
@@ -1056,10 +1355,20 @@ struct SettingsView: View {
             continuousVoice = agent.continuousVoice
             autoFinish = agent.autoFinish
             speakResults = agent.speakResults
+            preferOfflineTTS = agent.preferOfflineTTS
             primeVision = agent.primeVision
             preferDetail = agent.preferDetail
             confirmEveryAction = agent.confirmEveryAction
             sessionRecording = agent.sessionRecordingEnabled
+            privateBundle = agent.privateModeBundleID
+            privateAppName = agent.privateModeAppName
+            appNotesEnabled = agent.appNotesEnabled
+            isPushToTalk = agent.hotkeyConfig.isPushToTalk
+            if let match = HotkeyConfig.presets.firstIndex(where: {
+                $0.config.keyCode == agent.hotkeyConfig.keyCode && $0.config.modifiers == agent.hotkeyConfig.modifiers
+            }) {
+                hotkeyPresetIndex = match
+            }
             apple = agent.useAppleModel
             remember = agent.rememberWorkflows
             mode = agent.mode

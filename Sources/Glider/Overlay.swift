@@ -1,4 +1,5 @@
 import AppKit
+import GliderCore
 import QuartzCore
 
 /// A see-through, click-through layer over every screen. It draws Glider's own aerodynamic wing pointer,
@@ -51,6 +52,36 @@ final class Overlay {
     func pointAt(_ p: CGPoint, label: String) {
         guard let (view, local) = locate(p) else { return }
         view.ring(at: local, label: label, color: NSColor(calibratedRed: 1, green: 0.78, blue: 0.3, alpha: 1), radius: 30, hold: 4)
+    }
+
+    /// Shows a non-destructive Dry-Run preview ring and moves Glider's wing pointer without clicking.
+    func previewAction(at p: CGPoint, label: String) {
+        guard let (view, local) = locate(p) else { return }
+        windows.values.forEach { if $0.1 !== view { $0.1.hidePointer() } }
+        view.movePointer(to: local, duration: 0.16)
+        view.ring(
+            at: local,
+            label: "DRY RUN · " + label,
+            color: NSColor(calibratedRed: 0.22, green: 0.78, blue: 1.0, alpha: 1),
+            radius: 26,
+            hold: 3.2,
+            dashed: true)
+    }
+
+    /// Renders a visual coaching overlay (circle, highlight box, or pointing arrow) in Guide mode.
+    func guideAnnotate(rect: CGRect, style: GuideStyle, label: String) {
+        let center = CGPoint(x: rect.midX, y: rect.midY)
+        guard let (view, localCenter) = locate(center),
+            let (_, localTL) = locate(CGPoint(x: rect.minX, y: rect.minY)),
+            let (_, localBR) = locate(CGPoint(x: rect.maxX, y: rect.maxY))
+        else { return }
+        let localRect = CGRect(
+            x: min(localTL.x, localBR.x),
+            y: min(localTL.y, localBR.y),
+            width: max(20, abs(localBR.x - localTL.x)),
+            height: max(18, abs(localBR.y - localTL.y)))
+        view.movePointer(to: localCenter, duration: 0.22)
+        view.guideShape(rect: localRect, center: localCenter, style: style, label: label, hold: 5.5)
     }
 
     func clear() { windows.values.forEach { $0.1.clearAll() } }
@@ -362,8 +393,8 @@ final class OverlayView: NSView {
         }
     }
 
-    /// Original clean ring highlight for clicks and "point at ..." callouts.
-    func ring(at p: CGPoint, label: String?, color: NSColor, radius: CGFloat, hold: Double) {
+    /// Original clean ring highlight for clicks, Dry-Run previews, and "point at ..." callouts.
+    func ring(at p: CGPoint, label: String?, color: NSColor, radius: CGFloat, hold: Double, dashed: Bool = false) {
         let dip = CAKeyframeAnimation(keyPath: "transform.scale")
         dip.values = [1.0, 0.88, 1.02, 1.0]
         dip.keyTimes = [0, 0.35, 0.75, 1.0]
@@ -373,23 +404,13 @@ final class OverlayView: NSView {
         let container = CALayer()
         let ring = CAShapeLayer()
         ring.path = CGPath(ellipseIn: CGRect(x: p.x - radius, y: p.y - radius, width: 2 * radius, height: 2 * radius), transform: nil)
-        ring.fillColor = color.withAlphaComponent(0.12).cgColor
+        ring.fillColor = color.withAlphaComponent(dashed ? 0.10 : 0.12).cgColor
         ring.strokeColor = color.cgColor
-        ring.lineWidth = 3
+        ring.lineWidth = dashed ? 2.5 : 3
+        if dashed { ring.lineDashPattern = [6, 4] }
         container.addSublayer(ring)
         if let label, !label.isEmpty {
-            let text = CATextLayer()
-            text.string = label
-            text.fontSize = 13
-            text.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
-            text.foregroundColor = NSColor.black.cgColor
-            text.backgroundColor = color.cgColor
-            text.cornerRadius = 6
-            text.alignmentMode = .center
-            text.contentsScale = window?.backingScaleFactor ?? 2
-            let width = min(320, CGFloat(label.count) * 7.5 + 18)
-            text.frame = CGRect(x: p.x - width / 2, y: p.y - radius - 30, width: width, height: 22)
-            container.addSublayer(text)
+            container.addSublayer(makeCalloutLabel(label, centerX: p.x, y: p.y - radius - 30, color: color))
         }
         layer?.insertSublayer(container, below: pointer)
         transientLayers.append(container)
@@ -398,6 +419,81 @@ final class OverlayView: NSView {
         pop.toValue = 1
         pop.duration = 0.18
         ring.add(pop, forKey: "pop")
+        scheduleFadeOut(container, after: hold)
+    }
+
+    /// Guide mode visual coaching shape: circle, highlight box, or pointing arrow with callout label.
+    func guideShape(rect: CGRect, center: CGPoint, style: GuideStyle, label: String, hold: Double) {
+        let color = NSColor(calibratedRed: 1.0, green: 0.76, blue: 0.24, alpha: 1.0)
+        let container = CALayer()
+        let shape = CAShapeLayer()
+        shape.strokeColor = color.cgColor
+        shape.lineWidth = 3.0
+        shape.lineCap = .round
+        shape.lineJoin = .round
+
+        let labelY: CGFloat
+        switch style {
+        case .circle:
+            let r = max(24, min(68, hypot(rect.width, rect.height) * 0.55))
+            shape.path = CGPath(ellipseIn: CGRect(x: center.x - r, y: center.y - r, width: 2 * r, height: 2 * r), transform: nil)
+            shape.fillColor = color.withAlphaComponent(0.14).cgColor
+            labelY = center.y - r - 30
+        case .box:
+            let padded = rect.insetBy(dx: -5, dy: -4)
+            shape.path = CGPath(roundedRect: padded, cornerWidth: 8, cornerHeight: 8, transform: nil)
+            shape.fillColor = color.withAlphaComponent(0.16).cgColor
+            labelY = padded.minY - 30
+        case .arrow:
+            let start = CGPoint(x: center.x - 68, y: center.y + 46)
+            let end = CGPoint(x: center.x - 10, y: center.y + 6)
+            let p = CGMutablePath()
+            p.move(to: start)
+            p.addQuadCurve(to: end, control: CGPoint(x: start.x + 18, y: end.y + 24))
+            // Arrowhead
+            let angle = atan2(end.y - (end.y + 24), end.x - (start.x + 18))
+            let headLen: CGFloat = 13
+            p.move(to: end)
+            p.addLine(to: CGPoint(x: end.x - headLen * cos(angle - 0.5), y: end.y - headLen * sin(angle - 0.5)))
+            p.move(to: end)
+            p.addLine(to: CGPoint(x: end.x - headLen * cos(angle + 0.5), y: end.y - headLen * sin(angle + 0.5)))
+            shape.path = p
+            shape.fillColor = nil
+            shape.lineWidth = 3.5
+            labelY = start.y + 8
+        }
+
+        container.addSublayer(shape)
+        if !label.isEmpty {
+            container.addSublayer(makeCalloutLabel(label, centerX: center.x, y: max(12, labelY), color: color))
+        }
+        layer?.insertSublayer(container, below: pointer)
+        transientLayers.append(container)
+        let fadeIn = CABasicAnimation(keyPath: "opacity")
+        fadeIn.fromValue = 0
+        fadeIn.toValue = 1
+        fadeIn.duration = 0.18
+        container.add(fadeIn, forKey: "in")
+        scheduleFadeOut(container, after: hold)
+    }
+
+    private func makeCalloutLabel(_ label: String, centerX: CGFloat, y: CGFloat, color: NSColor) -> CATextLayer {
+        let text = CATextLayer()
+        text.string = label
+        text.fontSize = 12.5
+        text.font = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
+        text.foregroundColor = NSColor.black.cgColor
+        text.backgroundColor = color.cgColor
+        text.cornerRadius = 6
+        text.alignmentMode = .center
+        text.contentsScale = window?.backingScaleFactor ?? 2
+        let width = min(340, CGFloat(label.count) * 7.4 + 20)
+        let clampedX = max(10, min(bounds.width - width - 10, centerX - width / 2))
+        text.frame = CGRect(x: clampedX, y: max(10, min(bounds.height - 32, y)), width: width, height: 22)
+        return text
+    }
+
+    private func scheduleFadeOut(_ container: CALayer, after hold: Double) {
         DispatchQueue.main.asyncAfter(deadline: .now() + hold) { [weak self, weak container] in
             guard let container else { return }
             CATransaction.begin()
