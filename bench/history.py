@@ -51,7 +51,6 @@ def stats(rows):
 if __name__ == "__main__":
     roots = list(map(Path,sys.argv[1:])) or [
         Path(os.environ.get("GLIDER_RECORD_DIR") or Path.home() / "Library/Application Support/Glider/voice-sessions"),
-        Path.home() / ".gemini/antigravity/scratch/glider-workspace/voice-sessions"
     ]
     totals, rows = read_history(roots)
     for key, n in totals.items():

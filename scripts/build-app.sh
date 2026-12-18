@@ -20,12 +20,15 @@ cp Resources/GliderLogo.png "$app/Contents/Resources/GliderLogo.png"
 cp Resources/MenuBarIcon.png "$app/Contents/Resources/MenuBarIcon.png"
 cp "$bin/GliderFixture" build/GliderFixture
 
-identity="$(security find-identity -v -p codesigning | awk -F'"' '/Apple Development/ {print $2; exit}')"
+identity=""
+if [ "${GLIDER_ADHOC:-0}" != "1" ]; then
+  identity="$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development/ {print $2; exit}' || true)"
+fi
 if [ -n "$identity" ]; then
   codesign --force --options runtime --entitlements Resources/Glider.entitlements --sign "$identity" "$app"
   echo "Signed with your Apple Development identity."
 else
-  codesign --force --sign - "$app"
-  echo "Signed ad hoc (no Apple Development identity found)."
+  codesign --force --entitlements Resources/Glider.entitlements --sign - "$app"
+  echo "Signed ad hoc."
 fi
 codesign --verify --strict "$app" && echo "Built $app"

@@ -1,0 +1,35 @@
+name: User Feedback
+description: Share general impressions, UX feedback, or Skydive comparison thoughts
+title: "[Feedback]: "
+labels: ["feedback"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Honest user feedback makes Glider better for everyone. Prefer email? Write anytime to abdumannonmurodiy@gmail.com or use our web page at https://abdumannon-m.github.io/glider/feedback.html.
+  - type: dropdown
+    id: vibe
+    attributes:
+      label: Overall experience so far
+      options:
+        - Loving it — a few suggestions
+        - Promising — hit some rough edges
+        - Needs work on my workflow
+        - Just sharing a quick idea
+    validations:
+      required: false
+  - type: textarea
+    id: feedback
+    attributes:
+      label: Your feedback
+      description: What worked great? What felt clunky? What's missing compared to Skydive or other Mac assistants?
+      placeholder: "Share anything on your mind..."
+    validations:
+      required: true
+  - type: input
+    id: setup
+    attributes:
+      label: Your setup (optional)
+      placeholder: "e.g., MacBook Pro M3, Local only mode, English/Russian"
+    validations:
+      required: false

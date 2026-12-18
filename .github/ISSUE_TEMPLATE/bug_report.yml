@@ -1,0 +1,49 @@
+name: Bug Report
+description: Report something broken, misheard, or behaving unexpectedly in Glider
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping improve Glider! Fill in what you can below — short reports are totally fine.
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Briefly describe the bug and what you said or clicked.
+      placeholder: "I said 'Split screen Safari and Notes' and only Safari resized..."
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect to happen?
+      placeholder: "Both windows should split 50/50 side by side."
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Glider Mode
+      options:
+        - Smart (default)
+        - Local only
+        - Live voice
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS & Glider Version
+      placeholder: "e.g., macOS 15.2 (Apple Silicon), Glider 0.6.0"
+    validations:
+      required: false
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce / Extra Context
+      description: Include target apps, permissions status, or screenshots if helpful (never paste API keys!).
+      placeholder: "1. Open Safari...\n2. Press Control-Option-Space..."
+    validations:
+      required: false

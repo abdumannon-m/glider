@@ -29,6 +29,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(withTitle: "Show or hide Glider", action: #selector(togglePanel), keyEquivalent: "")
         menu.addItem(withTitle: "Start or stop", action: #selector(toggleAgent), keyEquivalent: "")
         menu.addItem(.separator())
+        menu.addItem(withTitle: "Send Feedback…", action: #selector(openFeedback), keyEquivalent: "")
+        menu.addItem(withTitle: "Glider on GitHub", action: #selector(openGitHub), keyEquivalent: "")
+        menu.addItem(.separator())
         menu.addItem(
             withTitle: "Quit Glider", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         menu.items.forEach { $0.target = $0.action == #selector(NSApplication.terminate(_:)) ? nil : self }
@@ -49,15 +52,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.agent.runDemo() }
         }
 
-        // Automatically record every session (audio + action log) for analysis without any manual toggle.
+        // Local session recording is opt-in (off by default for privacy).
+        // Enable in Settings → Advanced, via `--record-session [dir]`, or by setting `GLIDER_RECORD_DIR`.
         var recordDir: URL?
+        let hasRecordFlag = CommandLine.arguments.contains("--record-session")
         if let idx = CommandLine.arguments.firstIndex(of: "--record-session") {
             let next = idx + 1 < CommandLine.arguments.count ? CommandLine.arguments[idx + 1] : nil
             if let next, !next.hasPrefix("-") {
                 recordDir = URL(fileURLWithPath: next, isDirectory: true)
             }
         }
-        agent.startRecording(directory: recordDir)
+        let hasEnvRecordDir = !(ProcessInfo.processInfo.environment["GLIDER_RECORD_DIR"] ?? "").isEmpty
+        if hasRecordFlag || hasEnvRecordDir || agent.sessionRecordingEnabled {
+            agent.startRecording(directory: recordDir)
+        }
     }
 
     func applicationWillTerminate(_ note: Notification) {
@@ -68,6 +76,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func toggleAgent() {
         panel.show()
         agent.toggle()
+    }
+    @objc private func openFeedback() {
+        if let url = URL(string: "https://abdumannon-m.github.io/glider/feedback.html") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+    @objc private func openGitHub() {
+        if let url = URL(string: "https://github.com/abdumannon-m/glider") {
+            NSWorkspace.shared.open(url)
+        }
     }
 }
 

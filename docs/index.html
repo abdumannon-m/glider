@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Glider — Open-Source Voice-First macOS Assistant</title>
+    <meta
+      name="description"
+      content="Glider is an open-source, voice-first macOS assistant and alternative to Skydive. Local-first, MIT-licensed, and open to community improvements."
+    />
+    <link rel="icon" type="image/png" href="assets/glider-logo.png" />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <header class="site-header">
+      <div class="container header-inner">
+        <a class="brand" href="index.html">
+          <img src="assets/glider-logo.png" alt="Glider logo" />
+          <span>Glider</span>
+          <span class="brand-tag">Open Source</span>
+        </a>
+        <nav class="nav" aria-label="Primary">
+          <a href="index.html" class="active" aria-current="page">Overview</a>
+          <a href="feedback.html">Feedback</a>
+          <a href="https://github.com/abdumannon-m/glider">GitHub</a>
+          <a href="https://github.com/abdumannon-m/glider/blob/main/CONTRIBUTING.md">Contribute</a>
+        </nav>
+      </div>
+    </header>
+
+    <main>
+      <div class="container">
+        <section class="reveal reveal-1">
+          <div class="eyebrow">
+            <span class="eyebrow-dot" aria-hidden="true"></span>
+            MIT Open Source · macOS 14+ · Native Swift
+          </div>
+          <h1>Voice-first control for macOS.<br />Open source, local first.</h1>
+          <p class="lead">
+            <strong>Glider</strong> is the open-source alternative to Skydive. Split windows, launch apps, stream
+            multi-step commands, read &amp; summarize pages, and dictate across languages — free locally on your Mac,
+            with optional Bring-Your-Own-Key AI superpowers.
+          </p>
+          <div class="btn-row" style="margin-top: 24px">
+            <a class="btn btn-primary" href="https://github.com/abdumannon-m/glider">
+              View on GitHub
+            </a>
+            <a class="btn btn-secondary" href="feedback.html">
+              Share Feedback &amp; Ideas
+            </a>
+            <a class="btn btn-ghost" href="https://github.com/abdumannon-m/glider/releases">
+              Download Releases
+            </a>
+          </div>
+        </section>
+
+        <section class="section reveal reveal-2">
+          <h2>Run Glider in 3 Commands</h2>
+          <p class="muted small" style="margin: 0 0 14px">
+            Requires macOS 14+ and Swift 5.10+ (Xcode Command Line Tools). Works out of the box with no API key.
+          </p>
+          <div class="code-box">
+            <button type="button" class="copy-mini" id="copy-cmd">Copy</button>
+            <pre><code id="install-cmd">git clone https://github.com/abdumannon-m/glider.git
+cd glider
+bash scripts/build-app.sh &amp;&amp; open build/Glider.app</code></pre>
+          </div>
+        </section>
+
+        <section class="section reveal reveal-3">
+          <h2>Built for Speed, Clarity &amp; Trust</h2>
+          <div class="grid-3" style="margin-top: 14px">
+            <div class="card">
+              <h3>Local-First ($0 Everyday)</h3>
+              <p class="muted small" style="margin: 0">
+                App launching, split-screen tiling, media keys, tab switching, scrolling, and Accessibility/OCR clicks
+                run locally in under 20 ms without touching any server.
+              </p>
+            </div>
+            <div class="card">
+              <h3>Real-Time Streaming</h3>
+              <p class="muted small" style="margin: 0">
+                Speak multi-step commands naturally — safe leading actions start executing while you finish the
+                sentence, and follow-ups queue seamlessly.
+              </p>
+            </div>
+            <div class="card">
+              <h3>Privacy by Default</h3>
+              <p class="muted small" style="margin: 0">
+                Zero telemetry, macOS Keychain-only API key storage, opt-in local session logs (off by default), and
+                double-Esc emergency stop.
+              </p>
+            </div>
+          </div>
+        </section>
+
+        <section class="card section reveal reveal-4">
+          <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 18px">
+            <div style="max-width: 540px">
+              <h2 style="margin-bottom: 6px">We're Open to Improvements &amp; PRs</h2>
+              <p class="muted small" style="margin: 0">
+                Have a feature idea, spotted a rough edge, or want to add a new language or AI provider? Use our
+                dedicated Feedback page, email <strong>abdumannonmurodiy@gmail.com</strong>, or open a Pull Request on
+                GitHub and we'll take it from there.
+              </p>
+            </div>
+            <div class="btn-row">
+              <a class="btn btn-primary" href="feedback.html">Open Feedback Page</a>
+              <a class="btn btn-secondary" href="https://github.com/abdumannon-m/glider/blob/main/CONTRIBUTING.md">
+                Contributing Guide
+              </a>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container footer-inner">
+        <span>Glider · Open-source alternative to Skydive · MIT License</span>
+        <div class="footer-links">
+          <a href="feedback.html">Feedback Page</a>
+          <a href="https://github.com/abdumannon-m/glider">GitHub</a>
+          <a href="https://github.com/abdumannon-m/glider/blob/main/SECURITY.md">Security</a>
+          <a href="mailto:abdumannonmurodiy@gmail.com?subject=Glider%20Feedback">Email</a>
+        </div>
+      </div>
+    </footer>
+
+    <script>
+      (function () {
+        const btn = document.getElementById("copy-cmd");
+        const cmd = document.getElementById("install-cmd").textContent;
+        btn.addEventListener("click", async () => {
+          try {
+            await navigator.clipboard.writeText(cmd);
+            btn.textContent = "Copied!";
+            setTimeout(() => {
+              btn.textContent = "Copy";
+            }, 1800);
+          } catch {}
+        });
+      })();
+    </script>
+  </body>
+</html>

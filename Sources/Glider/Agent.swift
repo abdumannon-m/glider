@@ -232,6 +232,7 @@ final class Agent: ObservableObject {
     var preferDetail = UserDefaults.standard.bool(forKey:"preferDetail")
     var confirmEveryAction = UserDefaults.standard.bool(forKey: "confirmEveryAction")
     var continuousVoice = UserDefaults.standard.object(forKey: "continuousVoice") as? Bool ?? true
+    var sessionRecordingEnabled = UserDefaults.standard.bool(forKey: "sessionRecordingEnabled")
     var strictConfirmations: Bool { fixturePID != nil || actionSpeed == .careful || confirmEveryAction }
     var fullAccessMode: Bool { !strictConfirmations && actionSpeed == .fast }
     private(set) var usedPreparation = false

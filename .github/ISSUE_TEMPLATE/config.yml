@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Dedicated Feedback Page (No GitHub account needed)
+    url: https://abdumannon-m.github.io/glider/feedback.html
+    about: Send ideas, impressions, or bug notes via our web feedback page or direct email.
+  - name: Email the Maintainer Directly
+    url: mailto:abdumannonmurodiy@gmail.com?subject=Glider%20Feedback
+    about: Prefer email? Send feedback directly to abdumannonmurodiy@gmail.com.
+  - name: Security & Privacy Reporting
+    url: https://github.com/abdumannon-m/glider/blob/main/SECURITY.md
+    about: Please report security or privacy vulnerabilities privately instead of opening a public issue.

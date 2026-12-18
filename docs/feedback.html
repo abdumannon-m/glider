@@ -1,0 +1,354 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Feedback &amp; Ideas — Glider Open-Source macOS Assistant</title>
+    <meta
+      name="description"
+      content="Share feedback, feature requests, bug reports, or pull requests for Glider — the open-source voice-first macOS alternative to Skydive."
+    />
+    <link rel="icon" type="image/png" href="assets/glider-logo.png" />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <header class="site-header">
+      <div class="container header-inner">
+        <a class="brand" href="index.html">
+          <img src="assets/glider-logo.png" alt="Glider logo" />
+          <span>Glider</span>
+          <span class="brand-tag">Open Source</span>
+        </a>
+        <nav class="nav" aria-label="Primary">
+          <a href="index.html">Overview</a>
+          <a href="feedback.html" class="active" aria-current="page">Feedback</a>
+          <a href="https://github.com/abdumannon-m/glider">GitHub</a>
+          <a href="https://github.com/abdumannon-m/glider/blob/main/CONTRIBUTING.md">Contribute</a>
+        </nav>
+      </div>
+    </header>
+
+    <main>
+      <div class="container container-narrow">
+        <div class="reveal reveal-1">
+          <div class="eyebrow">
+            <span class="eyebrow-dot" aria-hidden="true"></span>
+            Open to Improvements · Community Driven
+          </div>
+          <h1>Share Feedback for Glider</h1>
+          <p class="lead">
+            Glider is an open-source alternative to Skydive for macOS. Tell us what felt great, what broke, or what
+            voice workflow you want next — submit via GitHub Issue, direct email, or open a Pull Request.
+          </p>
+        </div>
+
+        <section class="card section-tight reveal reveal-2" aria-labelledby="composer-heading">
+          <h2 id="composer-heading" style="margin-bottom: 16px">Send Feedback or an Improvement Idea</h2>
+
+          <div class="field">
+            <label>Feedback type</label>
+            <div class="segment-group" role="group" aria-label="Feedback type">
+              <button type="button" class="segment-btn" data-type="feature" aria-pressed="true">
+                Feature / Idea
+              </button>
+              <button type="button" class="segment-btn" data-type="bug" aria-pressed="false">
+                Bug Report
+              </button>
+              <button type="button" class="segment-btn" data-type="feedback" aria-pressed="false">
+                General Feedback
+              </button>
+              <button type="button" class="segment-btn" data-type="language" aria-pressed="false">
+                Language / App
+              </button>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="fb-title">Short summary</label>
+            <input
+              id="fb-title"
+              type="text"
+              placeholder="e.g. Add local Ollama / Claude provider option in Smart mode"
+              autocomplete="off"
+            />
+          </div>
+
+          <div class="field">
+            <label for="fb-details">
+              Details
+              <span class="hint"> — what you said, what happened, or what would make Glider better</span>
+            </label>
+            <textarea
+              id="fb-details"
+              placeholder="Describe your idea, workflow, or comparison with Skydive..."
+            ></textarea>
+          </div>
+
+          <div class="field-row">
+            <div class="field" style="margin-top: 0">
+              <label for="fb-mode">Glider mode <span class="hint">(optional)</span></label>
+              <select id="fb-mode">
+                <option value="Smart (default)">Smart (default)</option>
+                <option value="Local only">Local only</option>
+                <option value="Live voice">Live voice</option>
+                <option value="Haven't tried yet">Haven't tried yet</option>
+              </select>
+            </div>
+            <div class="field" style="margin-top: 0">
+              <label for="fb-macos">macOS &amp; hardware <span class="hint">(optional)</span></label>
+              <input id="fb-macos" type="text" placeholder="e.g. macOS 15, MacBook Pro M3" autocomplete="off" />
+            </div>
+          </div>
+
+          <div class="btn-row" style="margin-top: 22px">
+            <button type="button" class="btn btn-primary" id="btn-github">
+              Submit on GitHub Issues
+            </button>
+            <button type="button" class="btn btn-secondary" id="btn-email">
+              Send via Email
+            </button>
+            <button type="button" class="btn btn-ghost" id="btn-copy">
+              Copy Formatted Text
+            </button>
+          </div>
+
+          <div id="status-msg" class="status-msg" role="status" aria-live="polite"></div>
+
+          <p class="small muted" style="margin: 14px 0 0">
+            Zero tracking, zero third-party forms: clicking <strong>Submit on GitHub Issues</strong> or
+            <strong>Send via Email</strong> pre-fills everything locally in your browser so you stay in full control.
+            Never include API keys.
+          </p>
+        </section>
+
+        <section class="section reveal reveal-3" aria-label="Direct ways to connect">
+          <h2>Other Ways to Reach Us or Contribute</h2>
+          <div class="grid-3" style="margin-top: 14px">
+            <div class="card channel-card">
+              <div>
+                <h3>Open a Pull Request</h3>
+                <p>
+                  Already know how to build the improvement or fix? Fork the repository, open a PR, and we'll review it
+                  and take it from there.
+                </p>
+              </div>
+              <div class="btn-row">
+                <a class="btn btn-secondary" style="width: 100%" href="https://github.com/abdumannon-m/glider/pulls">
+                  Open PR on GitHub
+                </a>
+              </div>
+            </div>
+
+            <div class="card channel-card">
+              <div>
+                <h3>Email Directly</h3>
+                <p>
+                  No GitHub account? Send feedback, ideas, or voice recordings straight to
+                  <strong>abdumannonmurodiy@gmail.com</strong>.
+                </p>
+              </div>
+              <div class="btn-row">
+                <button type="button" class="btn btn-secondary" style="width: 100%" id="btn-copy-email">
+                  Copy Email Address
+                </button>
+              </div>
+            </div>
+
+            <div class="card channel-card">
+              <div>
+                <h3>Explore Open Issues</h3>
+                <p>
+                  Check existing bug reports, feature requests, and ideas from other macOS users — add a thumbs-up or
+                  comment.
+                </p>
+              </div>
+              <div class="btn-row">
+                <a class="btn btn-secondary" style="width: 100%" href="https://github.com/abdumannon-m/glider/issues">
+                  View GitHub Issues
+                </a>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="card section reveal reveal-4">
+          <h3>What Feedback Helps Most Right Now?</h3>
+          <p class="muted small" style="margin: 4px 0 0">
+            We're especially eager to hear about real-world daily Mac workflows:
+          </p>
+          <div class="pill-list">
+            <span class="pill">Spoken commands that felt awkward</span>
+            <span class="pill">Apps with tricky Accessibility trees</span>
+            <span class="pill">Local LLM / Claude / Gemini providers</span>
+            <span class="pill">New languages &amp; accents</span>
+            <span class="pill">Skydive workflows you miss</span>
+            <span class="pill">UI &amp; overlay polish</span>
+          </div>
+        </section>
+      </div>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container footer-inner">
+        <span>Glider · MIT Licensed Open-Source Software</span>
+        <div class="footer-links">
+          <a href="index.html">Home</a>
+          <a href="https://github.com/abdumannon-m/glider">GitHub</a>
+          <a href="https://github.com/abdumannon-m/glider/blob/main/CONTRIBUTING.md">Contributing</a>
+          <a href="https://github.com/abdumannon-m/glider/blob/main/SECURITY.md">Security</a>
+          <a href="mailto:abdumannonmurodiy@gmail.com?subject=Glider%20Feedback">abdumannonmurodiy@gmail.com</a>
+        </div>
+      </div>
+    </footer>
+
+    <script>
+      (function () {
+        const REPO = "abdumannon-m/glider";
+        const EMAIL = "abdumannonmurodiy@gmail.com";
+
+        const CONFIG = {
+          feature: {
+            prefix: "[Feature]: ",
+            label: "enhancement",
+            titlePlaceholder: "e.g. Add local Ollama / Claude provider option in Smart mode",
+            detailsPlaceholder:
+              "Describe the improvement or workflow you want, and an example voice command you'd say...",
+          },
+          bug: {
+            prefix: "[Bug]: ",
+            label: "bug",
+            titlePlaceholder: "e.g. Split screen only resizes one window in Arc",
+            detailsPlaceholder:
+              "What did you say or click? What did you expect vs. what actually happened?",
+          },
+          feedback: {
+            prefix: "[Feedback]: ",
+            label: "feedback",
+            titlePlaceholder: "e.g. First impressions switching from Skydive",
+            detailsPlaceholder:
+              "Share honest thoughts: what worked great, what felt rough, or what would make you use Glider daily?",
+          },
+          language: {
+            prefix: "[Language/App]: ",
+            label: "enhancement",
+            titlePlaceholder: "e.g. Add Spanish voice commands or Obsidian app alias",
+            detailsPlaceholder:
+              "List the language phrases, app names, or websites you want Glider to recognize locally...",
+          },
+        };
+
+        let activeType = "feature";
+        const segBtns = document.querySelectorAll(".segment-btn");
+        const titleEl = document.getElementById("fb-title");
+        const detailsEl = document.getElementById("fb-details");
+        const modeEl = document.getElementById("fb-mode");
+        const macosEl = document.getElementById("fb-macos");
+        const statusEl = document.getElementById("status-msg");
+        let statusTimer = null;
+
+        function showStatus(text, isError) {
+          clearTimeout(statusTimer);
+          statusEl.textContent = text;
+          statusEl.className = "status-msg visible" + (isError ? " error" : "");
+          statusTimer = setTimeout(() => {
+            statusEl.classList.remove("visible");
+          }, 4200);
+        }
+
+        function setType(type) {
+          activeType = type;
+          const cfg = CONFIG[type];
+          segBtns.forEach((btn) => {
+            btn.setAttribute("aria-pressed", String(btn.dataset.type === type));
+          });
+          titleEl.placeholder = cfg.titlePlaceholder;
+          detailsEl.placeholder = cfg.detailsPlaceholder;
+        }
+
+        segBtns.forEach((btn) => {
+          btn.addEventListener("click", () => setType(btn.dataset.type));
+        });
+
+        function buildPayload() {
+          const cfg = CONFIG[activeType];
+          const rawTitle = titleEl.value.trim();
+          const details = detailsEl.value.trim();
+          const mode = modeEl.value;
+          const macos = macosEl.value.trim();
+
+          if (!rawTitle && !details) {
+            showStatus("Add a quick summary or a few details first.", true);
+            titleEl.focus();
+            return null;
+          }
+
+          const title = cfg.prefix + (rawTitle || details.slice(0, 68).replace(/\s+/g, " "));
+          const lines = [
+            "### Details",
+            details || rawTitle,
+            "",
+            "### Environment",
+            "- **Glider mode:** " + mode,
+          ];
+          if (macos) {
+            lines.push("- **macOS / Hardware:** " + macos);
+          }
+          lines.push("- **Submitted via:** Glider Feedback Page");
+
+          return {
+            title,
+            body: lines.join("\n"),
+            label: cfg.label,
+          };
+        }
+
+        document.getElementById("btn-github").addEventListener("click", () => {
+          const payload = buildPayload();
+          if (!payload) return;
+          const params = new URLSearchParams({
+            title: payload.title,
+            body: payload.body,
+            labels: payload.label,
+          });
+          const url = "https://github.com/" + REPO + "/issues/new?" + params.toString();
+          window.open(url, "_blank", "noopener,noreferrer");
+          showStatus("Opened pre-filled GitHub Issue in a new tab.", false);
+        });
+
+        document.getElementById("btn-email").addEventListener("click", () => {
+          const payload = buildPayload();
+          if (!payload) return;
+          const subject = encodeURIComponent("Glider " + payload.title);
+          const body = encodeURIComponent(payload.body);
+          window.location.href = "mailto:" + EMAIL + "?subject=" + subject + "&body=" + body;
+          showStatus("Opening your mail app addressed to " + EMAIL + ".", false);
+        });
+
+        document.getElementById("btn-copy").addEventListener("click", async () => {
+          const payload = buildPayload();
+          if (!payload) return;
+          const text = payload.title + "\n\n" + payload.body;
+          try {
+            await navigator.clipboard.writeText(text);
+            showStatus("Copied formatted feedback — paste it into email or GitHub anytime.", false);
+          } catch {
+            showStatus("Could not access clipboard — select and copy from the box above.", true);
+          }
+        });
+
+        const copyEmailBtn = document.getElementById("btn-copy-email");
+        copyEmailBtn.addEventListener("click", async () => {
+          try {
+            await navigator.clipboard.writeText(EMAIL);
+            copyEmailBtn.textContent = "Copied!";
+            setTimeout(() => {
+              copyEmailBtn.textContent = "Copy Email Address";
+            }, 2000);
+          } catch {
+            window.location.href = "mailto:" + EMAIL + "?subject=Glider%20Feedback";
+          }
+        });
+      })();
+    </script>
+  </body>
+</html>

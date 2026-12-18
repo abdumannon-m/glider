@@ -2,8 +2,8 @@ import AVFoundation
 import Foundation
 import GliderCore
 
-/// Normal app launches automatically start a local voice and action session.
-/// Saves per-turn WAV clips and a structured JSON Lines log.
+/// Opt-in local voice and action session recorder for debugging and benchmarking.
+/// When enabled, saves per-turn WAV clips and a structured JSON Lines log privately on this Mac.
 @MainActor
 final class SessionRecorder {
     struct TurnState {

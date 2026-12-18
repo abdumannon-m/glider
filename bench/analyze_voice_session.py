@@ -56,8 +56,6 @@ def resolve_session_dir(arg):
         return p.parent if p.is_file() else p
     import os
     default_root = Path(os.environ.get("GLIDER_RECORD_DIR") or Path.home() / "Library/Application Support/Glider/voice-sessions")
-    if not default_root.exists():
-        default_root = Path.home() / ".gemini/antigravity/scratch/glider-workspace/voice-sessions"
     sessions = sorted(
         [d for d in default_root.glob("session-*") if (d / "session.jsonl").exists()],
         key=lambda d: d.stat().st_mtime,

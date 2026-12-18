@@ -1,0 +1,44 @@
+name: Feature Request & Improvement
+description: Suggest a new voice command, app integration, model provider, or Skydive-parity feature
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        We're super open to improvements! Tell us what would make Glider faster, smarter, or easier to use.
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like Glider to do?
+      description: Describe the feature, improvement, or workflow you'd love to see.
+      placeholder: "Support local Ollama / Anthropic models in Smart mode..."
+    validations:
+      required: true
+  - type: textarea
+    id: example
+    attributes:
+      label: Example voice command or user flow
+      placeholder: "e.g., 'Hey Glider, move this tab to a new window on the right'"
+    validations:
+      required: false
+  - type: dropdown
+    id: area
+    attributes:
+      label: Category
+      options:
+        - Voice commands & local intents
+        - Window management & macOS control
+        - AI models & providers (BYOK / local)
+        - Multilingual speech & dictation
+        - UI / Overlay / UX polish
+        - Privacy & safety
+        - Other
+    validations:
+      required: false
+  - type: checkboxes
+    id: pr
+    attributes:
+      label: Want to help build it?
+      options:
+        - label: I'd be happy to open a Pull Request for this (we'll gladly review & help!)

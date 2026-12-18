@@ -13,8 +13,8 @@
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>
-    <key>NSSpeechRecognitionUsageDescription</key><string>Glider recognizes voice commands on this Mac in local and budget modes.</string>
-    <key>NSMicrophoneUsageDescription</key><string>Glider listens while active and automatically saves voice commands and session logs on this Mac.</string>
+    <key>NSSpeechRecognitionUsageDescription</key><string>Glider uses on-device speech recognition to understand your voice commands.</string>
+    <key>NSMicrophoneUsageDescription</key><string>Glider listens to your voice commands while active. Optional local session recording is off by default.</string>
     <key>NSAppleEventsUsageDescription</key><string>Glider works in your apps when you ask it to.</string>
 </dict>
 </plist>

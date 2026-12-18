@@ -795,6 +795,7 @@ struct SettingsView: View {
     @State private var primeVision = true
     @State private var preferDetail = false
     @State private var confirmEveryAction = false
+    @State private var sessionRecording = false
     @State private var apple = false
     @State private var remember = false
     @State private var mode: Engine = .budget
@@ -936,8 +937,10 @@ struct SettingsView: View {
                         }
 
                         Toggle("Show activity log on hover", isOn: $showActivityLog)
-                        Text("Glider 0.6 automatically saves voice commands and session logs on this Mac.")
+                        Toggle("Record local voice & session logs", isOn: $sessionRecording)
+                        Text("Off by default. When enabled, saves audio and command logs privately on this Mac for debugging.")
                             .font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
 
                         HStack {
                             Button("Play pointer demo") {
@@ -958,6 +961,29 @@ struct SettingsView: View {
                     .padding(.top, 8)
                 }
                 .font(.system(size: 12.5, weight: .medium))
+
+                Divider()
+
+                HStack(spacing: 12) {
+                    Text("Open Source · MIT")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Feedback") {
+                        if let url = URL(string: "https://abdumannon-m.github.io/glider/feedback.html") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
+                    .buttonStyle(.link)
+                    .font(.system(size: 11.5))
+                    Button("GitHub") {
+                        if let url = URL(string: "https://github.com/abdumannon-m/glider") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
+                    .buttonStyle(.link)
+                    .font(.system(size: 11.5))
+                }
 
                 HStack {
                     if hasKey {
@@ -982,6 +1008,7 @@ struct SettingsView: View {
                         agent.primeVision = primeVision
                         agent.preferDetail = preferDetail
                         agent.confirmEveryAction = confirmEveryAction
+                        agent.sessionRecordingEnabled = sessionRecording
                         UserDefaults.standard.set(speechLanguage.rawValue, forKey: "speechLanguage")
                         for (name, value) in [
                             ("continuousVoice", continuousVoice),
@@ -991,8 +1018,14 @@ struct SettingsView: View {
                             ("speakResults", speakResults),
                             ("confirmEveryAction", confirmEveryAction),
                             ("wakeWordRequired", wakeWordRequired),
+                            ("sessionRecordingEnabled", sessionRecording),
                         ] {
                             UserDefaults.standard.set(value, forKey: name)
+                        }
+                        if sessionRecording && !agent.recording {
+                            agent.startRecording()
+                        } else if !sessionRecording && agent.recording {
+                            agent.stopRecording()
                         }
                         agent.useAppleModel = apple
                         agent.rememberWorkflows = remember
@@ -1026,6 +1059,7 @@ struct SettingsView: View {
             primeVision = agent.primeVision
             preferDetail = agent.preferDetail
             confirmEveryAction = agent.confirmEveryAction
+            sessionRecording = agent.sessionRecordingEnabled
             apple = agent.useAppleModel
             remember = agent.rememberWorkflows
             mode = agent.mode
