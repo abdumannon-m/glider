@@ -9,7 +9,7 @@ on:
 jobs:
   build-and-test:
     name: Build, Test & Smoke Check (macOS)
-    runs-on: macos-15
+    runs-on: macos-26
 
     steps:
       - name: Checkout
