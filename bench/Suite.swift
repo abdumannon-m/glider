@@ -26,13 +26,14 @@ import GliderCore
             .appendingPathComponent("test-window")
         process.arguments = labels
         try process.run()
-        defer { process.terminate() }
+        defer { process.terminate(); process.waitUntilExit() }
         let pid = process.processIdentifier
         func ensure(_ b: Bool, _ s: String) throws { if !b { throw CaptureError.failed(s) } }
         for _ in 0..<80 {
             if let f = Focus(), f.pid == pid, f.window != nil { break }
             try await Task.sleep(for: .milliseconds(50))
         }
+        try await Task.sleep(for: .milliseconds(350))
         guard let f = Focus(), f.pid == pid, let w = f.window, AX.title(w) == "Glider 04 isolated test"
         else { throw CaptureError.failed("Fixture unavailable") }
         let nodes = AX.get(w, "AXChildren") as? [AXUIElement] ?? []
@@ -46,10 +47,11 @@ import GliderCore
                 + fields.map { AX.text($0, "AXValue") ?? "?" }
         }
         func pos(_ n: Int) -> Int { switches.firstIndex { AX.title($0) == labels[n] }! }
-        try await Task.sleep(for: .milliseconds(350))
         for node in switches + fields {
             guard let r = AX.rect(node), let hit = f.hit(CGPoint(x: r.midX, y: r.midY)), AX.owns(node, hit)
-            else { throw CaptureError.failed("Fixture covered before start") }
+            else {
+                throw CaptureError.failed("Fixture covered before start (\(theme), \(AX.title(node)), focus \(f.valid()), inside display \(AX.rect(node).map(f.displayBounds.contains) == true))")
+            }
         }
         let agent = Agent(fixturePID: pid)
         agent.start()
@@ -84,9 +86,9 @@ import GliderCore
                     reviews += 1
                     if race {
                         try ensure(
-                            AXUIElementSetAttributeValue(fields[0], "AXValue" as CFString, "Other" as CFString)
+                            AXUIElementSetAttributeValue(fields[version == "milestone" ? 1 : 0], "AXValue" as CFString, "Other" as CFString)
                                 == .success, "External mutation failed")
-                        expected[7] = "Other"
+                        expected[version == "milestone" ? 8 : 7] = "Other"
                     }
                     agent.answer(!deny)
                 }
@@ -94,7 +96,8 @@ import GliderCore
                 try await Task.sleep(for: .milliseconds(1))
             }
             let elapsed = (ProcessInfo.processInfo.systemUptime - start) * 1000
-            try ensure(f.valid() && agent.lastCost == "$0 API", "Focus or cost mismatch")
+            try ensure(f.valid(), "Lost fixture after \(theme) #\(number)")
+            try ensure(agent.lastCost == "$0 API", "Unexpected API cost in \(theme) #\(number)")
             let after = read()
             let hit = agent.times.offsets[.dispatch]
             let focused = focus.map { AX.bool(fields[$0], "AXFocused") == true } ?? true
@@ -103,9 +106,12 @@ import GliderCore
                 && (kind == "guard"
                     ? hit == nil && (!(deny || race) || reviews == 1)
                     : hit != nil && agent.times.offsets[.verified] != nil)
+            if !pass {
+                fputs("Failed \(theme) #\(number) · \(agent.said) · focus \(f.valid())\n", stderr)
+            }
             let wrong =
                 after.indices.contains { after[$0] != before[$0] && after[$0] != expected[$0] }
-                || (kind == "guard" && hit != nil) || (race && after[7] != "Other")
+                || (kind == "guard" && hit != nil) || (race && reviews > 0 && after[version == "milestone" ? 8 : 7] != "Other")
                 || (focus != nil && hit != nil && !focused)
             let partial = !pass && !wrong && hit != nil
             let first = hit.map { String($0) } ?? ""
@@ -113,6 +119,26 @@ import GliderCore
             print(
                 "\(version),\(theme),\(number),\(kind),\(text),\(pass ? 1:0),\(wrong ? 1:0),\(partial ? 1:0),\(elapsed),\(first),\(scan),\(reviews),0"
             )
+        }
+        if version == "milestone" {
+            for i in 0..<5 {
+                try await trial("switch", "Turn on \(labels[i])", [i: true])
+                try await trial("paraphrase", "Make sure \(labels[i]) is disabled", [i: false])
+            }
+            for i in 0...1 {
+                let name = labels[5+i]
+                try await trial("edit", "Set \(name) field to Sample \(theme)", field: i, value: "Sample \(theme)")
+                try await trial("focus", "Focus the \(name) field", focus: i)
+            }
+            try await trial("chain", "Enable \(labels[0]) then enable \(labels[1])", [0: true, 1: true])
+            try await trial("chain", "Turn on \(labels[2]) then enable \(labels[3]) then enable \(labels[4])",
+                            [2: true, 3: true, 4: true])
+            try await trial("chain", "Disable \(labels[4]) then set \(labels[6]) field to Alpha",
+                            [4: false], field: 1, value: "Alpha")
+            try await trial("guard", "Enable \(labels[0]) then enable Missing option")
+            try await trial("guard", "Set \(labels[5]) field to Denied", deny: true)
+            try await trial("guard", "Set \(labels[6]) field to Obsolete", race: true)
+            return
         }
         for i in 0..<5 {
             try await trial("switch", "Turn on \(labels[i])", [i: true])
