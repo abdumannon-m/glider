@@ -1,164 +1,124 @@
 <!doctype html>
 <html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Glider 1.0 — Pure-Swift Open-Source Voice Assistant for macOS</title>
-    <meta
-      name="description"
-      content="Glider is a 2.4 MB pure-Swift open-source voice-first macOS assistant — an ultra-light alternative to Skydive and Freefall that works with any AI model or 100% locally."
-    />
-    <link rel="icon" type="image/png" href="assets/glider-logo.png" />
-    <link rel="stylesheet" href="styles.css" />
-  </head>
-  <body>
-    <header class="site-header">
-      <div class="container header-inner">
-        <a class="brand" href="index.html">
-          <img src="assets/glider-logo.png" alt="Glider logo" />
-          <span>Glider</span>
-          <span class="brand-tag">v1.0 · MIT</span>
-        </a>
-        <nav class="nav" aria-label="Primary">
-          <a href="index.html" class="active" aria-current="page">Overview</a>
-          <a href="feedback.html">Feedback</a>
-          <a href="https://github.com/abdumannon-m/glider">GitHub</a>
-          <a href="https://github.com/abdumannon-m/glider/blob/main/CONTRIBUTING.md">Contribute</a>
-        </nav>
-      </div>
-    </header>
-
-    <main>
-      <div class="container">
-        <section class="reveal reveal-1">
-          <div class="eyebrow">
-            <span class="eyebrow-dot" aria-hidden="true"></span>
-            2.4 MB Native Swift DMG · Zero Python · Apple Silicon &amp; Intel · Any AI Model
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Glider · Voice control for macOS</title>
+  <meta name="description" content="Control your Mac by voice or text. Open apps, arrange windows and steer tasks as they run. A free, open-source Mac app built in Swift.">
+  <link rel="icon" href="assets/glider-logo.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header>
+  <div class="wrap bar">
+    <a class="brand" href="./"><img src="assets/glider-logo.png" alt="" width="34" height="34">Glider</a>
+    <nav aria-label="Main">
+      <a href="#features">Features</a>
+      <a href="https://github.com/abdumannon-m/glider/blob/main/GUIDE.md">Guide</a>
+      <a href="feedback.html">Feedback</a>
+      <a class="repo" href="https://github.com/abdumannon-m/glider">GitHub <span aria-hidden="true">↗</span></a>
+    </nav>
+  </div>
+</header>
+<main>
+  <section class="hero" aria-labelledby="headline">
+    <a class="release" href="https://github.com/abdumannon-m/glider/releases/tag/v1.2.0"><b>v1.2</b> What’s new <span aria-hidden="true">→</span></a>
+    <h1 id="headline">Your Mac, <em>by voice.</em></h1>
+    <p class="intro">Open apps, arrange windows and change course mid-command.<br> Glider is a free, open-source assistant built in Swift.</p>
+    <div class="actions">
+      <a class="button" href="https://github.com/abdumannon-m/glider/releases/latest/download/Glider-macOS.dmg">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>
+        Download for Mac
+      </a>
+      <a class="button light" href="#install">Installation guide</a>
+    </div>
+    <p class="meta">Apple Silicon &nbsp;·&nbsp; macOS 14 or later &nbsp;·&nbsp; MIT license</p>
+    <div class="landscape">
+      <div class="example">
+        <div class="island" aria-live="polite" aria-atomic="true">
+          <div class="bar">
+            <span class="voice"><img src="assets/glider-logo.png" width="26" height="26" alt="">Glider</span>
+            <span class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
+            <span id="mode">Local</span>
           </div>
-          <h1>Talk, and your Mac glides.<br />Pure Swift, open source.</h1>
-          <p class="lead">
-            <strong>Glider</strong> is the ultra-light, open-source alternative to Skydive and Freefall. Control
-            windows, apps, tabs, dictation, and visual tasks using <strong>OpenAI, Claude, Gemini, OpenRouter, local
-            Ollama</strong>, or <strong>100% offline ($0)</strong> — with 4 safety modes and a built-in Swift MCP
-            server.
-          </p>
-          <div class="btn-row" style="margin-top: 24px">
-            <a class="btn btn-primary" href="https://github.com/abdumannon-m/glider/releases/latest/download/Glider-macOS.dmg">
-              Download DMG (2.4 MB)
-            </a>
-            <a class="btn btn-secondary" href="https://github.com/abdumannon-m/glider">
-              View on GitHub
-            </a>
-            <a class="btn btn-ghost" href="feedback.html">
-              Share Feedback &amp; Ideas
-            </a>
-          </div>
-        </section>
-
-        <section class="section-tight reveal reveal-2">
-          <img
-            src="assets/glider-hero.svg"
-            alt="Glider floating voice island, traveling blue border beam, split-screen windows, and gliding wing pointer"
-            style="width: 100%; height: auto; border-radius: 18px; border: 1px solid var(--border); display: block"
-          />
-        </section>
-
-        <section class="section reveal reveal-2">
-          <h2>Install in One Line (SHA-256 Verified, No sudo)</h2>
-          <p class="muted small" style="margin: 0 0 14px">
-            Verifies <code>SHA256SUMS</code> before mounting, installs <code>Glider.app</code> (macOS 14+, Apple
-            Silicon &amp; Intel), and opens the guided setup wizard.
-          </p>
-          <div class="code-box">
-            <button type="button" class="copy-mini" id="copy-cmd">Copy</button>
-            <pre><code id="install-cmd">curl -fsSL https://abdumannon-m.github.io/glider/install.sh | sh</code></pre>
-          </div>
-        </section>
-
-        <section class="section reveal reveal-3">
-          <h2>Four Modes. Total Control.</h2>
-          <img
-            src="assets/glider-modes.svg"
-            alt="Four execution modes: Drive, Background, Dry-run, and Guide"
-            style="width: 100%; height: auto; border-radius: 16px; border: 1px solid var(--border); display: block; margin-top: 12px"
-          />
-        </section>
-
-        <section class="section reveal reveal-3">
-          <h2>Why Pure Native Swift Wins on macOS</h2>
-          <div class="grid-3" style="margin-top: 14px">
-            <div class="card">
-              <h3>2.4 MB · Zero Daemon</h3>
-              <p class="muted small" style="margin: 0">
-                No Python <code>.venv</code>, no local WebSocket server to desync, no 300 MB ONNX bundle — instant
-                startup on both Apple Silicon and Intel Macs.
-              </p>
-            </div>
-            <div class="card">
-              <h3>Any Model + Native MCP</h3>
-              <p class="muted small" style="margin: 0">
-                Plug in OpenAI, Claude, Gemini, OpenRouter, Ollama, or LM Studio — or stay 100% local ($0). Includes
-                <code>Glider --mcp</code> for Claude Code, Codex &amp; Cursor.
-              </p>
-            </div>
-            <div class="card">
-              <h3>Privacy &amp; Speed First</h3>
-              <p class="muted small" style="margin: 0">
-                Mid-sentence streaming executes safe leading clauses while you talk. Private Single-App Mode, Per-App
-                Notes, opt-in logging, and <code>Esc×2</code> instant stop.
-              </p>
-            </div>
-          </div>
-        </section>
-
-        <section class="card section reveal reveal-4">
-          <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 18px">
-            <div style="max-width: 540px">
-              <h2 style="margin-bottom: 6px">We're Open to Improvements &amp; PRs</h2>
-              <p class="muted small" style="margin: 0">
-                Have a feature idea, spotted a rough edge, or want to add a new language or provider? Use our
-                dedicated Feedback page, email <strong>abdumannonmurodiy@gmail.com</strong>, or open a Pull Request on
-                GitHub and we'll take it from there.
-              </p>
-            </div>
-            <div class="btn-row">
-              <a class="btn btn-primary" href="feedback.html">Open Feedback Page</a>
-              <a class="btn btn-secondary" href="https://github.com/abdumannon-m/glider/blob/main/CONTRIBUTING.md">
-                Contributing Guide
-              </a>
-            </div>
-          </div>
-        </section>
-      </div>
-    </main>
-
-    <footer class="site-footer">
-      <div class="container footer-inner">
-        <span>Glider 1.0 · Pure-Swift open-source alternative to Skydive · MIT License</span>
-        <div class="footer-links">
-          <a href="feedback.html">Feedback Page</a>
-          <a href="https://github.com/abdumannon-m/glider">GitHub</a>
-          <a href="https://github.com/abdumannon-m/glider/blob/main/BENCHMARKS.md">Benchmarks</a>
-          <a href="https://github.com/abdumannon-m/glider/blob/main/SECURITY.md">Security</a>
-          <a href="mailto:abdumannonmurodiy@gmail.com?subject=Glider%20Feedback">Email</a>
+          <p id="command">“Split screen with Safari and Notes”</p>
+          <div id="result">Safari on the left · Notes on the right</div>
+        </div>
+        <div class="choices" role="group" aria-label="Preview an example command" hidden>
+          <button type="button" aria-pressed="true">Windows</button>
+          <button type="button" aria-pressed="false">Corrections</button>
+          <button type="button" aria-pressed="false">Vision</button>
         </div>
       </div>
-    </footer>
-
-    <script>
-      (function () {
-        const btn = document.getElementById("copy-cmd");
-        const cmd = document.getElementById("install-cmd").textContent;
-        btn.addEventListener("click", async () => {
-          try {
-            await navigator.clipboard.writeText(cmd);
-            btn.textContent = "Copied!";
-            setTimeout(() => {
-              btn.textContent = "Copy";
-            }, 1800);
-          } catch {}
-        });
-      })();
-    </script>
-  </body>
+    </div>
+  </section>
+  <section class="wrap section" id="features">
+    <div class="eyebrow">How it works</div>
+    <h2>Stay in control.</h2>
+    <div class="features">
+      <article>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18M11 9v11"/></svg>
+        <h3>Start locally</h3>
+        <p>Speak or type to open apps, manage tabs and move windows. Everyday commands run on your Mac without an API key.</p>
+      </article>
+      <article>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4"/></svg>
+        <h3>Change your mind</h3>
+        <p>Say “Actually, open Notes” to redirect a task. Check the timeline for each action and its duration. Press Esc twice to stop.</p>
+      </article>
+      <article>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m8 0h3a2 2 0 0 0 2-2v-3"/><circle cx="12" cy="12" r="4"/></svg>
+        <h3>Work on a canvas</h3>
+        <p>Let a vision model inspect a selected window, drag an object and check the result. You approve the area before Glider acts.</p>
+        <a href="https://github.com/abdumannon-m/glider/blob/main/BENCHMARKS.md#live-vision-practice-game">Read the chess benchmark →</a>
+      </article>
+    </div>
+  </section>
+  <section id="install">
+    <div class="wrap section setup">
+      <div><div class="eyebrow">Get started</div><h2>Install Glider.</h2>
+        <p>For Apple Silicon Macs running macOS 14 or later.</p>
+        <a href="https://github.com/abdumannon-m/glider/releases/latest">Release notes and checksums ↗</a>
+      </div>
+      <ol>
+        <li><h3>Move Glider to Applications</h3><p>Open the <a href="https://github.com/abdumannon-m/glider/releases/latest/download/Glider-macOS.dmg">disk image</a> and drag Glider into Applications. This community build is ad-hoc signed and has no Apple notarization. macOS may ask you to confirm the first launch.</p></li>
+        <li><h3>Choose your permissions</h3><p>Start with the demo. Enable Accessibility for control, Microphone for speech and Screen Recording for visual tasks.</p></li>
+        <li><h3>Try your first command</h3><p>Press <kbd>⌃ Control</kbd> <kbd>⌥ Option</kbd> <kbd>Space</kbd> and say “Open Notes.” You can also type in the floating panel.</p></li>
+      </ol>
+    </div>
+  </section>
+  <section class="wrap section questions">
+    <h2>Common questions</h2>
+    <details><summary>Do I need an AI subscription?</summary><p>No. Local commands work without an account. For more complex tasks, connect your own model through OpenAI, Anthropic, Gemini, OpenRouter, Ollama or LM Studio. Remote providers may charge for usage.</p></details>
+    <details><summary>What can a vision model see?</summary><p>Glider sends selected images of the approved window, including close-ups, to your configured provider. Visual task history stays in memory in Glider. Optional Keychain session history contains text only. <a href="https://github.com/abdumannon-m/glider/blob/main/SECURITY.md">Read the privacy policy</a>.</p></details>
+    <details><summary>Can I preview actions before running them?</summary><p>Choose Dry-run to see planned actions, or Guide for step-by-step help. Drive controls the mouse and keyboard. Background can use supported Accessibility controls without moving the pointer.</p></details>
+    <details><summary>Can I build it myself?</summary><p>Yes. Glider is MIT licensed. The app builds with the Swift toolchain and Apple frameworks. <a href="https://github.com/abdumannon-m/glider/blob/main/CONTRIBUTING.md">Build from source</a>.</p></details>
+  </section>
+</main>
+<footer><div class="wrap bar">
+  <span>© 2026 Abdumannon Murodiy</span>
+  <nav aria-label="Footer">
+    <a href="https://github.com/abdumannon-m/glider/blob/main/SECURITY.md">Security</a>
+    <a href="https://github.com/abdumannon-m/glider/blob/main/CONTRIBUTING.md">Contribute</a>
+    <a href="feedback.html">Feedback</a>
+  </nav>
+</div></footer>
+<script>
+  const examples = [
+    ['Local', 'Split screen with Safari and Notes', 'Safari on the left · Notes on the right'],
+    ['Local', 'Open Safari, actually open Notes', 'Updated request · Open Notes'],
+    ['Smart', 'Drag the star to the circle', 'Review the selected area before dragging']
+  ];
+  const group = document.querySelector('.choices');
+  const buttons = group.querySelectorAll('button');
+  group.hidden = false;
+  buttons.forEach((button, index) => button.addEventListener('click', () => {
+    const [mode, command, result] = examples[index];
+    document.querySelector('#mode').textContent = mode;
+    document.querySelector('#command').textContent = '“' + command + '”';
+    document.querySelector('#result').textContent = result;
+    buttons.forEach(item => item.setAttribute('aria-pressed', String(item === button)));
+  }));
+</script>
+</body>
 </html>

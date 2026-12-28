@@ -2,7 +2,7 @@
 
 All numbers below are measured directly on macOS from this repository with reproducible local commands — no hand-waved estimates.
 
-## 1.2 preview · Sustained visual tasks
+## 1.2 · Sustained visual tasks
 
 The Swift suite includes grid projection, secondary displays, malformed decisions, change detection, recovery limits and ambiguous outcomes. The two visual checks below use the real Swift task loop and send JPEG requests to a **scripted loopback server** with a placeholder credential. The scripted moves and opponent replies exist only under `bench/visual`. No third-party model or personal chess account is required.
 
