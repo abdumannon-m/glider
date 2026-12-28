@@ -9,7 +9,7 @@ on:
 jobs:
   build-and-test:
     name: Build, Test & Smoke Check (macOS)
-    runs-on: macos-15
+    runs-on: macos-26-intel
 
     steps:
       - name: Checkout
@@ -36,3 +36,9 @@ jobs:
           build/Glider.app/Contents/MacOS/Glider --version
           build/Glider.app/Contents/MacOS/Glider --doctor --json || true
           printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}\n{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}\n' | build/Glider.app/Contents/MacOS/Glider --mcp | grep '"id":1'
+
+      - name: Cross-build the Apple Silicon release executable
+        run: |
+          swift build -c release --arch arm64 --product Glider
+          bin="$(swift build -c release --arch arm64 --show-bin-path)"
+          lipo "$bin/Glider" -verify_arch arm64

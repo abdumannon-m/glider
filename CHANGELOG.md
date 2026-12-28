@@ -4,9 +4,9 @@ All notable changes to **Glider** will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.2.0](https://github.com/abdumannon-m/glider/releases/tag/v1.2.0) - 2026-12-28
 
-### 1.2 preview
+### Visual control
 - Separate surface discovery from move selection. Map named chess squares through the locked board orientation and request extra reasoning on supported OpenAI models.
 - Add an opt-in vision benchmark against Sjeng with a separate rules checker, PGN output and recorded model latency.
 - Route spoken and typed game, canvas and drag requests to a sustained Smart task in Drive mode.
@@ -15,19 +15,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Support bounded click and drag execution, opponent waits, checkpointed interruptions, request counts and cancellation during a drag.
 - Add a loopback test with generated board images and an opt-in AppKit fixture with process-directed input.
 
-### 1.1 preview 3
+### Screen feedback and AI sessions
 - Watch local screen motion and page loading, then confirm stability with a fresh frame.
 - Keep bounded AI context for the active app and provider. Offer opt-in Keychain storage between launches.
 - Recover a moved switch by identity, handle unsupported presses with explicit writable values, and avoid duplicate background input after ambiguous responses.
 - Show screen state, recovery steps and session controls in the island.
 - Exercise 100 commands across five temporary control layouts through both the in-memory adapter and native macOS Accessibility.
 
-### 1.1 preview 2
+### Interruptions and timeline
 - Handle repeated corrections on partial speech, avoid repeating a replacement on final recognition and preserve follow-up clauses.
 - Suspend up to eight eligible tasks with separate queues. Recheck the original window and settings before resuming.
 - Show action, model and approval timing in the island. Clear completed entries without disturbing live timers.
 
-### 1.1 preview
+### Live steering and verification
 - Redirect a running task by voice or text. “Actually, open Notes” supersedes the old command, its queue and its pending approval.
 - Pause one command before dispatch and resume it in the original window within 60 seconds.
 - Wait for a named control to appear or disappear, optionally followed by another command.

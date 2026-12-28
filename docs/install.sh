@@ -4,7 +4,7 @@
 #   curl -fsSL https://abdumannon-m.github.io/glider/install.sh | sh
 #
 # What this script does:
-#   1. Checks macOS 14+ (works on Apple Silicon & Intel Macs).
+#   1. Checks macOS 14+ on Apple Silicon.
 #   2. Downloads Glider-macOS.dmg and SHA256SUMS from the latest GitHub release.
 #   3. Verifies the SHA-256 checksum BEFORE mounting or installing anything.
 #   4. Copies Glider.app to /Applications (or ~/Applications without sudo).
@@ -45,6 +45,7 @@ trap cleanup EXIT INT TERM
 ver="$(sw_vers -productVersion 2>/dev/null || echo 0)"
 major="${ver%%.*}"
 [ "$major" -ge 14 ] 2>/dev/null || fail "Glider requires macOS 14.0 or newer (found macOS $ver)."
+[ "$(sysctl -n hw.optional.arm64 2>/dev/null || echo 0)" = "1" ] || fail "The Glider download requires Apple Silicon."
 command -v hdiutil >/dev/null 2>&1 || fail "hdiutil not found."
 command -v shasum >/dev/null 2>&1 || fail "shasum not found."
 

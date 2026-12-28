@@ -27,12 +27,24 @@ struct Decision {
         prompt = Realtime.encode(["requests": steps])
     }
     func parse(_ text: String) -> [Int]? { Planner.choices(text, lists: lists, items: items) }
+    #if canImport(FoundationModels)
+        @available(macOS 26.0, *)
+        private func greedyOptions(limit: Int) -> GenerationOptions {
+            // Xcode 27 renamed the sampling label. Both SDKs support greedy selection on macOS 26.
+            #if compiler(>=6.4)
+                return GenerationOptions(samplingMode: .greedy, maximumResponseTokens: limit)
+            #else
+                return GenerationOptions(sampling: .greedy, maximumResponseTokens: limit)
+            #endif
+        }
+    #endif
+
     func local() async throws -> [Int]? {
         #if canImport(FoundationModels)
             if #available(macOS 26.0, *), SystemLanguageModel.default.isAvailable {
                 let session = LanguageModelSession(instructions: Self.instructions)
                 let output = try await session.respond(
-                    to: prompt, options: GenerationOptions(samplingMode: .greedy, maximumResponseTokens: 32))
+                    to: prompt, options: greedyOptions(limit: 32))
                 guard let ids = parse(output.content) else { return nil }
                 for (req, id) in zip(requests, ids) {
                     if req.matches(items) == [id] { continue }
@@ -43,7 +55,7 @@ struct Decision {
                     )
                     let pair = Realtime.encode(["first": req.query, "second": items[id].label])
                     let verdict = try await verify.respond(
-                        to: pair, options: GenerationOptions(samplingMode: .greedy, maximumResponseTokens: 5))
+                        to: pair, options: greedyOptions(limit: 5))
                     guard verdict.content.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == "YES"
                     else { return nil }
                 }
