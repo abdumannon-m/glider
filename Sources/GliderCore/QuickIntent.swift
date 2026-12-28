@@ -24,6 +24,8 @@ public struct SpeechEndpoint:Sendable {
             "split view", "split screen", "half screen", "side by side", "snap left", "snap right",
             "left half", "right half", "maximize", "center window", "swap sides",
             "type hello", "Saved Messages", "Cobalt",
+            "play the first video", "search YouTube for", "search Google for", "Wikipedia", "WhatsApp", "full screen",
+            "scroll down", "close tab", "Spotify", "GitHub", "Reddit",
         ]
 
     public private(set) var voiced = 0.0
@@ -60,6 +62,11 @@ public struct SpeechEndpoint:Sendable {
         return true
     }
 
+    /// A pause long enough to start a command that is already complete, while the microphone keeps listening.
+    public static func isShortPause(quiet: Double, sinceTextChanged: Double) -> Bool {
+        quiet >= 0.22 && sinceTextChanged >= 0.20
+    }
+
     /// True when the spoken phrase clearly trails off mid-sentence (e.g. "and then type in", "search for").
     public static func isIncomplete(_ text: String) -> Bool {
         let words = text.lowercased()
@@ -71,7 +78,7 @@ public struct SpeechEndpoint:Sendable {
             "and", "then", "or", "but", "so", "because",
             "type", "write", "say", "enter", "search", "find", "open", "click", "press", "select", "switch", "go",
             "in", "into", "to", "for", "of", "on", "at", "with", "from", "about", "by",
-            "the", "a", "an", "my", "this", "that", "can", "could", "would", "you", "please",
+            "the", "a", "an", "my", "can", "could", "would", "called", "named", "saying", "titled",
         ]
         if ["no", "actually", "instead", "sorry"].contains(last) { return true }
         if ["turn off", "switch off", "turn on", "switch on", "enable", "disable"].contains(words.suffix(2).joined(separator: " "))
@@ -79,7 +86,8 @@ public struct SpeechEndpoint:Sendable {
         if trailingWords.contains(last) { return true }
         if words.count >= 2 {
             let tail2 = words[words.count - 2] + " " + last
-            if ["type in", "go to", "switch to", "click on", "search for", "look for", "and then", "can you"].contains(tail2) {
+            if ["type in", "go to", "switch to", "click on", "search for", "look for", "and then",
+                "can you", "could you", "would you", "will you"].contains(tail2) {
                 return true
             }
         }

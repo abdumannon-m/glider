@@ -21,12 +21,30 @@ struct FileResults {
 }
 
 extension Agent {
-    private static let browserIDs: Set<String> = [
+    static let browserIDs: Set<String> = [
         "com.apple.Safari", "com.google.Chrome", "com.brave.Browser", "com.microsoft.edgemac",
         "org.mozilla.firefox", "company.thebrowser.Browser"
     ]
+    /// Why a command may not run while Private mode is locked to one app, or nil when it may.
+    func privateModeRefusal(_ intent: NaturalIntent) -> String? {
+        guard !privateModeBundleID.isEmpty,
+            intent.leavesApp(privateModeAppName, isBrowser: Self.browserIDs.contains(privateModeBundleID))
+        else { return nil }
+        return "Private mode is locked to \(privateModeAppName). Turn it off in Settings to leave \(privateModeAppName)."
+    }
+
+    /// Every local action passes here, whoever asked for it: a spoken command, another action, or the AI model.
     func natural(_ intent: NaturalIntent, _ focus: Focus?, _ token: UInt64) async throws -> String {
+        try await timed(intent.timingLabel, token, verify: true) {
+            try await performNatural(intent, focus, token)
+        }
+    }
+
+    private func performNatural(_ intent: NaturalIntent, _ focus: Focus?, _ token: UInt64) async throws -> String {
         try check(token)
+        if executionMode == .dryRun { return "Dry run: nothing was opened or pressed." }
+        if let refusal = privateModeRefusal(intent) { return refusal }
+        let lockedToBrowser = Self.browserIDs.contains(privateModeBundleID)
         switch intent {
         case .openApp(let requestedName, _):
             let apps = NSWorkspace.shared.runningApplications.filter {
@@ -49,16 +67,12 @@ extension Agent {
                 phase = .acting
                 times.mark(.dispatch)
                 _ = app.activate(options: [])
-                for _ in 0..<12 {
-                    try check(token)
-                    if app.isActive {
-                        times.mark(.verified)
-                        completed += 1
-                        return "Switched to \(name)."
-                    }
-                    try await Task.sleep(for: .milliseconds(25))
+                guard try await verify(token, within: 1.5, { app.isActive }) else {
+                    throw CaptureError.failed("Couldn’t verify the switch to \(name). Stopped.")
                 }
-                return "Couldn’t verify the switch to \(name)."
+                times.mark(.verified)
+                completed += 1
+                return "Switched to \(name)."
             }
             let dirs = [
                 "/Applications", "/System/Applications", "/System/Applications/Utilities",
@@ -68,19 +82,19 @@ extension Agent {
                 Bundle(url: $0)?.bundleIdentifier != nil
             }
             guard let appURL = found.first else {
-                return "Couldn’t find \(name) installed on this Mac."
+                throw CaptureError.failed("Couldn’t find \(name) installed on this Mac.")
             }
             windowIndex.reset()
             phase = .acting
             times.mark(.dispatch)
             let running = try await NSWorkspace.shared.openApplication(at: appURL, configuration: .init())
             try check(token)
-            if !running.isTerminated {
-                times.mark(.verified)
-                completed += 1
-                return "Opened \(name)."
+            guard try await verify(token, within: 2, { running.isActive && !running.isTerminated }) else {
+                throw CaptureError.failed("Couldn’t confirm \(name) came to the front. Stopped.")
             }
-            return "Launching \(name)…"
+            times.mark(.verified)
+            completed += 1
+            return "Opened \(name)."
 
         case .openURL(let url, let label, let inCurrentTab):
             if strictConfirmations {
@@ -90,40 +104,37 @@ extension Agent {
             windowIndex.reset()
             phase = .acting
             times.mark(.dispatch)
+            pageHint = PageHint(context: PageContext(url: url, isBlank: false))
             // When already inside a supported browser on a blank/Start Page tab (or when the user explicitly
             // asked "in this tab" / "in the tab"), navigate the current tab directly instead of spawning another tab!
-            if let focus, permissions.control, Self.browserIDs.contains(focus.bundle) {
-                let title = (AX.windowTitle(pid: focus.pid) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                let isBlankTab = title.isEmpty || [
-                    "start page", "new tab", "untitled", "favorites", "speed dial",
-                    "safari", "google chrome", "arc", "brave", "firefox", "microsoft edge",
-                ].contains(title) || title.hasPrefix("start page") || title.hasPrefix("new tab")
+            if let focus, permissions.control, Self.browserIDs.contains(focus.bundle),
+                !lockedToBrowser || focus.bundle == privateModeBundleID
+            {
+                let isBlankTab = Self.isBlankTab(focus)
                 if inCurrentTab || isBlankTab {
-                    let hands = InputExecutor()
-                    hands.press(try KeyCombo.parse("cmd+l"))
-                    try await Task.sleep(for: .milliseconds(90))
-                    try check(token)
-                    try await hands.type(url.absoluteString) { [weak self] in
-                        guard let self else { return false }
-                        return (try? self.check(token)) != nil && !Task.isCancelled
-                    }
-                    try await Task.sleep(for: .milliseconds(35))
-                    try check(token)
-                    hands.press(KeyCombo(keyCode: 36))
+                    try await navigate(to: url, in: focus, token)
                     recorder.recordRoute("exec", detail: "Navigate current tab · \(label)")
                     times.mark(.verified)
                     completed += 1
                     return "Opened \(label)."
                 }
             }
-            guard NSWorkspace.shared.open(url) else { return "Couldn’t open \(label)." }
+            // Stay in the browser in front (or the one Private mode is locked to), even when another is the default.
+            let bundle = lockedToBrowser ? privateModeBundleID : focus.map(\.bundle).flatMap { Self.browserIDs.contains($0) ? $0 : nil }
+            if let browser = bundle.flatMap({ NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }) {
+                _ = try await NSWorkspace.shared.open([url], withApplicationAt: browser, configuration: .init())
+            } else {
+                guard NSWorkspace.shared.open(url) else { throw CaptureError.failed("Couldn’t open \(label).") }
+            }
+            try check(token)
+            try await confirmDestination(url, browser: bundle, token)
             times.mark(.verified)
             completed += 1
             return "Opened \(label)."
 
         case .switchTab(let query):
             guard let focus, permissions.control, Self.browserIDs.contains(focus.bundle) else {
-                return "Focus a browser first to switch tabs."
+                throw CaptureError.failed("Focus a browser first to switch tabs.")
             }
             let idx = await Task.detached { ControlIndex.scan(focus, scope: .browser) }.value
             try check(token)
@@ -132,22 +143,27 @@ extension Agent {
             guard !tabs.isEmpty,
                 let hitIdx = NaturalIntent.matchTab(query: query, in: tabs.map { $0.item.label })
             else {
-                return "Couldn’t find a tab matching “\(query)”."
+                throw CaptureError.failed("Couldn’t find a tab matching “\(query)”.")
             }
             let tab = tabs[hitIdx]
             phase = .acting
             windowIndex.reset()
             times.mark(.dispatch)
             recorder.recordRoute("exec", detail: "Switch tab · \(tab.item.label)")
-            if tab.operation(.press) == .press && tab.perform(.press) == .success {
-                times.mark(.verified)
-                completed += 1
-                return "Switched to \(tab.item.label)."
+            guard focus.valid() else { throw CancellationError() }
+            if !tab.verified(.press, in: focus) {
+                if tab.operation(.press) == .press {
+                    guard tab.perform(.press) == .success else {
+                        throw CaptureError.failed("The browser didn’t confirm the tab switch. Stopped.")
+                    }
+                } else {
+                    try await InputExecutor().click(at: tab.item.center, button: .left, count: 1) {
+                        (try? self.check(token)) != nil && tab.valid(in: focus)
+                    }
+                }
             }
-            let hands = InputExecutor()
-            try await hands.click(at: tab.item.center, button: .left, count: 1) { [weak self] in
-                guard let self else { return false }
-                return (try? self.check(token)) != nil && !Task.isCancelled
+            guard try await verify(token, within: 1.2, { focus.valid() && tab.verified(.press, in: focus) }) else {
+                throw CaptureError.failed("Couldn’t confirm that “\(tab.item.label)” is selected. Stopped.")
             }
             times.mark(.verified)
             completed += 1
@@ -205,7 +221,22 @@ extension Agent {
             windowIndex.reset()
             times.mark(.dispatch)
             InputExecutor().press(try KeyCombo.parse(combo))
-            return "Sent \(combo). Check the result."
+            if nav == .newTab { pageHint = PageHint(context: PageContext(url: nil, isBlank: true)) }
+            completed += 1
+            switch nav {
+            case .newTab: return "Opened a new tab."
+            case .closeTab: return "Closed the tab. Say “reopen tab” to get it back."
+            case .reopenTab: return "Reopened the last tab."
+            case .nextTab: return "Went to the next tab."
+            case .previousTab: return "Went to the previous tab."
+            case .back: return "Went back."
+            case .forward: return "Went forward."
+            case .reload: return "Reloaded the page."
+            case .addressBar: return "Selected the address bar."
+            case .zoomIn: return "Zoomed in."
+            case .zoomOut: return "Zoomed out."
+            case .resetZoom: return "Reset the zoom."
+            }
 
         case .scroll(let dy):
             guard permissions.control else { return "Allow Accessibility to scroll." }
@@ -260,29 +291,22 @@ extension Agent {
             }
 
         case .playYouTube(let query):
-            guard let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
-                let url = URL(string: "https://www.youtube.com/results?search_query=" + encoded)
-            else { return "Couldn’t build YouTube search for \(query)." }
-            let inYouTube = (focus.flatMap { AX.windowTitle(pid: $0.pid) } ?? "").lowercased().contains("youtube")
-            _ = try await natural(.openURL(url, label: "YouTube: \(query)", inCurrentTab: inYouTube), focus, token)
-            try check(token)
-            // Wait briefly for YouTube search results to render, then auto-click the top matching video.
-            try await Task.sleep(for: .milliseconds(1350))
-            try check(token)
-            let newFocus = Focus()
-            if permissions.screen, let cfg = activeRouterConfig(), mode == .budget {
-                screenSnapshot = nil
-                if let snap = try? await currentScreenSnapshot(focus: newFocus, axSeed: [], token: token),
-                    let reply = try await screenMapLoop(
-                        cfg, "Click and play the top video matching \(query)", snap, newFocus, token)
-                {
-                    return reply
-                }
-            }
-            return "Opened YouTube search for “\(query)”."
+            return try await playFromYouTube(query, focus, token)
 
         case .windowLayout(let layout):
             return try await applyWindowLayout(layout, focus: focus, token: token)
+
+        case .exitFullScreen:
+            guard let focus, permissions.control else { return "Allow Accessibility for window controls." }
+            phase = .acting
+            times.mark(.dispatch)
+            // A video fills the screen in its own way, and leaves it on Escape.
+            if !AX.exitFullScreenIfNeeded(pid: focus.pid) { InputExecutor().press(try KeyCombo.parse("escape")) }
+            completed += 1
+            return "Left full screen."
+
+        case .search, .pickItem, .closeTabNamed, .closeApp, .again:
+            return try await attempt(intent, focus, token) ?? "Couldn’t find that on the page in front."
 
         case .greeting:
             lastTurnWasAnswer = true
@@ -631,6 +655,12 @@ extension Agent {
     }
 
     func direct(_ command:DirectIntent,_ f:Focus?,_ token:UInt64) async throws -> String {
+        try await timed("App shortcut", token) {
+            try await performDirect(command, f, token)
+        }
+    }
+
+    private func performDirect(_ command:DirectIntent,_ f:Focus?,_ token:UInt64) async throws -> String {
         try check(token)
         func confirm(_ text:String, alwaysAsk: Bool = false) async throws {
             if strictConfirmations || alwaysAsk {
@@ -640,6 +670,14 @@ extension Agent {
             }
         }
         let browser = f.map { Self.browserIDs.contains($0.bundle) } ?? false
+        let opened: NaturalIntent? =
+            switch command {
+            case .running(let name): .openApp(name)
+            case .reveal: .openApp("Finder")
+            case .mailSearch: .openApp("Mail")
+            default: nil
+            }
+        if let refusal = opened.flatMap(privateModeRefusal) { return refusal }
         switch command {
         case .invalid: return "Use one exact app or tab name, a short search, or a listed result number."
         case .running(let name):

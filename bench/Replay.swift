@@ -5,8 +5,15 @@ import GliderCore
 final class Node: NSObject {
     let label:String
     let role:Role?
-    let frame:CGRect
+    var frame:CGRect
+    var onPress: (() -> Void)?
+    var unsupported = false
+    var writableSwitch = false
+    var writes = 0
     var checked = false
+    var pressCount = 0
+    var ignorePress = false
+    var reportTimeout = false
     var text = "Initial"
     var children:[Node] = []
     init(_ label:String, _ role:Role?, _ i:Int){
@@ -69,14 +76,22 @@ func AXUIElementCopyAttributeValues(_ node:Node,_ key:CFString,_ start:Int,_ cou
 }
 func AXUIElementPerformAction(_ node:Node,_ name:CFString)->AXError {
     guard name as String == "AXPress",node.role == .toggle else {return .actionUnsupported}
-    node.checked.toggle()
-    return .success
+    if node.unsupported { return .actionUnsupported }
+    node.pressCount += 1
+    node.onPress?()
+    if !node.ignorePress { node.checked.toggle() }
+    return node.reportTimeout ? .cannotComplete : .success
 }
 func AXUIElementIsAttributeSettable(_ node:Node,_ key:CFString,_ flag:inout DarwinBoolean)->AXError {
-    flag = DarwinBoolean(node.role == .field)
+    flag = DarwinBoolean(node.role == .field || node.writableSwitch)
     return .success
 }
 func AXUIElementSetAttributeValue(_ node:Node,_ key:CFString,_ value:CFTypeRef)->AXError {
+    if node.writableSwitch, key as String == "AXValue", let flag = value as? NSNumber {
+        node.checked = flag.boolValue
+        node.writes += 1
+        return .success
+    }
     guard node.role == .field else {return .attributeUnsupported}
     if key as String == "AXFocused" {AX.focused = node;return .success}
     if key as String == "AXValue",let s = value as? String {node.text = s;return .success}

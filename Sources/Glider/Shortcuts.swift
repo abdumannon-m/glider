@@ -3,6 +3,12 @@ import GliderCore
 
 extension Agent {
     func shortcut(_ action: Shortcut, _ focus: Focus?, _ token: UInt64) async throws -> String {
+        try await timed("Run shortcut", token) {
+            try await performShortcut(action, focus, token)
+        }
+    }
+
+    private func performShortcut(_ action: Shortcut, _ focus: Focus?, _ token: UInt64) async throws -> String {
         func allow(_ details: String, risky: Bool = false) async throws {
             if strictConfirmations || risky {
                 try await review(details, token)
@@ -12,6 +18,13 @@ extension Agent {
             phase = .acting
             windowIndex.reset()
         }
+        let opened: NaturalIntent? =
+            switch action {
+            case .launch(let name): .openApp(name)
+            case .website, .drive, .gmail, .calendar, .draft: .openURL(URL(fileURLWithPath: "/"), label: "")
+            default: nil
+            }
+        if let refusal = opened.flatMap(privateModeRefusal) { return refusal }
         switch action {
         case .invalid: return "Check the shortcut format. No action taken."
         case .launch(let name):

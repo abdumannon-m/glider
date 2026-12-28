@@ -213,6 +213,13 @@ enum MCPServer {
             let loc = CGEvent(source: nil)?.location ?? CGPoint(x: 600, y: 400)
             InputExecutor().scroll(at: loc, dx: 0, dy: dy)
             return "Scrolled dy=\(dy)."
+        case .search(let query, let site):
+            // No page is in front of an MCP client, so an unnamed site means the web.
+            guard let site = site ?? SearchSite.named("google"), let url = site.url(for: query) else {
+                return "Couldn’t build a search for \(query)."
+            }
+            NSWorkspace.shared.open(url)
+            return "Searched \(site.label) for \(query)."
         case .greeting:
             return "Glider MCP server is ready."
         default:

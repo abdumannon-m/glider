@@ -52,6 +52,42 @@ final class InputExecutor {
         }
     }
 
+    /// Move along a smooth path. A held button is released even if focus or task ownership changes.
+    @MainActor func drag(from start: CGPoint, to end: CGPoint, valid: () -> Bool) async throws {
+        try Task.checkCancellation()
+        guard valid() else { throw CancellationError() }
+        move(to: start)
+        try await Task.sleep(for: .milliseconds(35))
+        func event(_ type: CGEventType, _ position: CGPoint) throws -> CGEvent {
+            guard let e = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: position,
+                                  mouseButton: .left) else { throw CaptureError.failed("Mouse input unavailable.") }
+            e.setIntegerValueField(.mouseEventClickState, value: 1)
+            return e
+        }
+        let down = try event(.leftMouseDown, start)
+        let up = try event(.leftMouseUp, start)
+        guard valid() else { throw CancellationError() }
+        post(down)
+        var position = start
+        defer {
+            up.location = position
+            post(up)
+        }
+        let steps = min(28, max(12, Int(hypot(end.x-start.x, end.y-start.y) / 22)))
+        try await Task.sleep(for: .milliseconds(55))
+        for i in 1...steps {
+            try Task.checkCancellation()
+            guard valid() else { throw CancellationError() }
+            let t = CGFloat(i) / CGFloat(steps)
+            let f = t*t*(3-2*t)
+            let next = CGPoint(x: start.x + (end.x-start.x)*f, y: start.y + (end.y-start.y)*f)
+            post(try event(.leftMouseDragged, next))
+            position = next
+            try await Task.sleep(for: .milliseconds(12))
+        }
+        try await Task.sleep(for: .milliseconds(40))
+    }
+
     func scroll(at p: CGPoint, dx: Int, dy: Int) {
         move(to: p)
 

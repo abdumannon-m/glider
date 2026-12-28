@@ -26,7 +26,16 @@ public enum NaturalIntent: Equatable, Sendable {
     case openApp(String, preferScreen: Bool = false)
     case openURL(URL, label: String, inCurrentTab: Bool = false)
     case playYouTube(query: String)
+    /// Search a site directly. A nil site means "wherever the person is"; see `localized(on:)`.
+    case search(String, site: SearchSite?)
+    /// Open a video, result or link from the page in front.
+    case pickItem(PickRequest)
     case switchTab(String)
+    case closeTabNamed(String)
+    case closeApp(String, quit: Bool)
+    /// Repeat the last scroll, zoom or volume step.
+    case again
+    case exitFullScreen
     case browserNav(BrowserNav)
     case media(MediaKey)
     case scroll(dy: Int)
@@ -184,6 +193,11 @@ public enum NaturalIntent: Equatable, Sendable {
         let lower = stripped.lowercased()
         let bare = lower.trimmingCharacters(in: CharacterSet(charactersIn: ".?! "))
 
+        if Self.isLeavingFullScreen(bare) {
+            self = .exitFullScreen
+            return
+        }
+
         // Split view & window tiling (checked before the generic " and " guard so
         // two-app split commands like "split view with Chrome and Telegram" work naturally).
         if let layout = Self.parseWindowLayout(stripped) {
@@ -192,7 +206,12 @@ public enum NaturalIntent: Equatable, Sendable {
         }
 
         // Never hijack multi-step conversational requests ("open chrome and find ...", "go to youtube then play ...").
-        if lower.contains(" and ") || lower.contains(" then ") { return nil }
+        // Free text may contain "and" ("play Simon and Garfunkel"), so web requests check it themselves.
+        if lower.contains(" and ") || lower.contains(" then ") {
+            guard let web = Self.parseWebCommand(stripped) else { return nil }
+            self = web
+            return
+        }
 
         // Direct everyday navigation, media, volume, scroll, and edit gestures (English + Russian)
         switch bare {
@@ -248,14 +267,21 @@ public enum NaturalIntent: Equatable, Sendable {
             self = .browserNav(.zoomOut); return
         case "reset zoom", "actual size":
             self = .browserNav(.resetZoom); return
-        case "scroll down", "page down", "scroll down a bit", "scroll down more", "прокрути вниз", "листай вниз":
+        case "scroll down a bit", "scroll down a little", "scroll down a little bit", "scroll a little":
+            self = .scroll(dy: 3); return
+        case "scroll up a bit", "scroll up a little", "scroll up a little bit":
+            self = .scroll(dy: -3); return
+        case "scroll down", "page down", "scroll down more", "прокрути вниз", "листай вниз":
             self = .scroll(dy: 6); return
-        case "scroll up", "page up", "scroll up a bit", "scroll up more", "прокрути вверх", "листай вверх":
+        case "scroll up", "page up", "scroll up more", "прокрути вверх", "листай вверх":
             self = .scroll(dy: -6); return
         case "scroll to bottom", "scroll all the way down", "go to bottom":
             self = .scroll(dy: 20); return
         case "scroll to top", "scroll all the way up", "go to top":
             self = .scroll(dy: -20); return
+        case "again", "more", "a little more", "a bit more", "do it again", "do that again", "one more time", "once more",
+            "keep going", "ещё", "еще", "ещё раз", "еще раз":
+            self = .again; return
         case "copy", "copy that", "copy this", "скопируй":
             self = .editKey(.copy); return
         case "paste", "paste it", "paste that", "paste here", "вставь":
@@ -265,6 +291,12 @@ public enum NaturalIntent: Equatable, Sendable {
         case "select all", "выдели все", "выдели всё":
             self = .editKey(.selectAll); return
         default: break
+        }
+
+        // A name on its own ("Safari", "YouTube", "x.com") means "open it", unless it is also an everyday word.
+        if let opened = Self.parseBareName(bare) {
+            self = opened
+            return
         }
 
         // One-shot YouTube music / song auto-play:
@@ -334,6 +366,11 @@ public enum NaturalIntent: Equatable, Sendable {
             }
         }
 
+        if let closing = Self.parseClose(stripped) {
+            self = closing
+            return
+        }
+
         // Web searches: "search google for ...", "google ...", "search youtube for ..."
         for (prefix, base, label) in [
             ("search google for ", "https://www.google.com/search?q=", "Google"),
@@ -352,6 +389,11 @@ public enum NaturalIntent: Equatable, Sendable {
             return
         }
 
+        if let web = Self.parseWebCommand(stripped) {
+            self = web
+            return
+        }
+
         // Open / go to app or site: "open Chrome", "go to youtube.com", "switch to Slack", "open YouTube in the tab", "открой браузер"
         for prefix in [
             "open ", "go to ", "goto ", "switch to ", "switch back to ", "go back to ", "start ", "show ",
@@ -359,6 +401,10 @@ public enum NaturalIntent: Equatable, Sendable {
         ] where lower.hasPrefix(prefix) {
             var target = String(stripped.dropFirst(prefix.count))
                 .trimmingCharacters(in: CharacterSet(charactersIn: ".?! "))
+            // Websites open in a new tab anyway, so the hint only needs removing.
+            for hint in [" in a new tab", " in new tab"] where target.lowercased().hasSuffix(hint) {
+                target = String(target.dropLast(hint.count)).trimmingCharacters(in: .whitespaces)
+            }
             var inCurrentTab = false
             for tabHint in [" in this tab", " in the tab", " in current tab", " in that tab", " in the current tab", " here"]
             where target.lowercased().hasSuffix(tabHint) {
@@ -371,6 +417,11 @@ public enum NaturalIntent: Equatable, Sendable {
             let explicitApp = target.lowercased().hasSuffix(" app") || prefix == "switch to " || prefix == "switch back to " || prefix == "start "
             if target.lowercased().hasSuffix(" app") {
                 target = String(target.dropLast(4)).trimmingCharacters(in: .whitespaces)
+            }
+            for lead in ["a new ", "new "] where target.lowercased().hasPrefix(lead) {
+                let named = String(target.dropFirst(lead.count))
+                if Self.siteAliases[named.lowercased()] != nil || Self.appAliases[named.lowercased()] != nil { target = named }
+                break
             }
             let key = target.lowercased()
             guard !key.isEmpty else { return nil }
@@ -390,31 +441,95 @@ public enum NaturalIntent: Equatable, Sendable {
                 self = .openURL(url, label: label, inCurrentTab: inCurrentTab)
                 return
             }
+            // "go to Safari": no website has that name, so it is the app.
+            if !inCurrentTab, prefix == "go to " || prefix == "goto ", let app = Self.appAliases[key] {
+                self = .openApp(app, preferScreen: app != "Browser" && (hadLeadingThe || Self.uiAmbiguousApps.contains(app)))
+                return
+            }
             // Bare domain name ("go to openai.com", "open news.ycombinator.com")
-            if !target.contains(where: \.isWhitespace), !target.contains("\\"),
-                target.contains("."), !target.hasPrefix("."), !target.hasSuffix(".")
-            {
-                let ext = target.split(separator: ".").last?.lowercased() ?? ""
-                let fileExts: Set<String> = [
-                    "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "md", "jpg", "jpeg", "png",
-                    "csv", "zip", "swift", "py", "js", "ts", "json", "pages", "numbers", "key",
-                ]
-                if !fileExts.contains(ext),
-                    let url = URL(string: target.contains("://") ? target : "https://" + target),
-                    url.scheme == "https", url.user == nil, url.password == nil, let host = url.host,
-                    host.contains(".")
-                {
-                    self = .openURL(url, label: host, inCurrentTab: inCurrentTab)
-                    return
-                }
+            if let url = Self.domainURL(target) {
+                self = .openURL(url, label: url.host ?? target, inCurrentTab: inCurrentTab)
+                return
             }
         }
 
         return nil
     }
 
+    /// `openai.com` or `https://openai.com/docs` → an https URL. File names such as `report.pdf` are not websites.
+    static func domainURL(_ target: String) -> URL? {
+        guard !target.contains(where: \.isWhitespace), !target.contains("\\"),
+            target.contains("."), !target.hasPrefix("."), !target.hasSuffix(".")
+        else { return nil }
+        let ext = target.split(separator: ".").last?.lowercased() ?? ""
+        let fileExts: Set<String> = [
+            "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "md", "jpg", "jpeg", "png",
+            "csv", "zip", "swift", "py", "js", "ts", "json", "pages", "numbers", "key",
+        ]
+        guard !fileExts.contains(ext),
+            let url = URL(string: target.contains("://") ? target : "https://" + target),
+            url.scheme == "https", url.user == nil, url.password == nil, let host = url.host,
+            host.contains(".")
+        else { return nil }
+        return url
+    }
+
+    /// App and site names that are also everyday words. Hearing one of these alone must not open anything.
+    private static let everydayWords: Set<String> = [
+        "word", "pages", "numbers", "preview", "edge", "arc", "linear", "cursor", "messages", "notes", "music",
+        "mail", "photos", "settings", "contacts", "calendar", "reminders", "terminal", "browser", "brave", "zoom",
+        "warp", "drive", "docs", "sheets", "x", "stripe", "notion", "почта", "почту", "заметки", "календарь",
+        "настройки", "браузер",
+    ]
+
+    private static func parseBareName(_ bare: String) -> NaturalIntent? {
+        var name = bare
+        for lead in ["in a new tab open ", "in new tab open ", "new tab open "] where name.hasPrefix(lead) {
+            return NaturalIntent("open " + name.dropFirst(lead.count))
+        }
+        if name.hasPrefix("the ") { name = String(name.dropFirst(4)) }
+        if let url = domainURL(name) { return .openURL(url, label: url.host ?? name) }
+        guard !everydayWords.contains(name) else { return nil }
+        if ["you tube", "u tube", "tube"].contains(name) { name = "youtube" }
+        if let app = appAliases[name] { return .openApp(app) }
+        if let (address, label) = siteAliases[name], let url = URL(string: address) { return .openURL(url, label: label) }
+        return nil
+    }
+
+    /// "close Telegram", "quit Notes", "close the pricing tab". "close it" needs the screen.
+    private static func parseClose(_ text: String) -> NaturalIntent? {
+        let low = text.lowercased()
+        guard let verb = ["close ", "quit ", "exit ", "закрой "].first(where: low.hasPrefix) else { return nil }
+        var name = text.dropFirst(verb.count).trimmingCharacters(in: CharacterSet(charactersIn: " .?!"))
+        if name.lowercased().hasPrefix("the ") { name = String(name.dropFirst(4)) }
+        if verb == "close ", name.lowercased().hasSuffix(" tab") {
+            name = String(name.dropLast(4))
+            let reserved: Set<String> = [
+                "this", "that", "other", "current", "next", "previous", "last", "first", "second", "third", "new", "every", "each",
+            ]
+            return name.isEmpty || reserved.contains(name.lowercased()) ? nil : .closeTabNamed(name)
+        }
+        if let app = resolveAppAlias(name) {
+            return app == "Browser" ? nil : .closeApp(app, quit: verb == "quit " || verb == "exit ")
+        }
+        let key = name.lowercased()
+        if verb == "close ", !everydayWords.contains(key), let (_, label) = siteAliases[key] { return .closeTabNamed(label) }
+        return nil
+    }
+
+    /// "google" could still become "google docs", so a pause after it is not yet the end.
+    static func couldGrow(_ name: String) -> Bool {
+        let start = name.lowercased() + " "
+        return appAliases.keys.contains { $0.hasPrefix(start) } || siteAliases.keys.contains { $0.hasPrefix(start) }
+    }
+
     private static func stripFiller(_ raw: String) -> String {
         ScreenMap.stripConversational(raw)
+    }
+
+    /// A known app or website, ignoring names that are also everyday words.
+    static func isAppOrSiteName(_ name: String) -> Bool {
+        !everydayWords.contains(name) && (appAliases[name] != nil || siteAliases[name] != nil)
     }
 
     public static func resolveAppAlias(_ raw: String) -> String? {
@@ -461,6 +576,26 @@ public enum NaturalIntent: Equatable, Sendable {
         ]
         if words.contains(where: { forbidden.contains($0) }) { return (false, nil) }
         return (true, s)
+    }
+
+    /// "exit full screen", "get out of the full screen". Without this, "exit" would be read as an app's name.
+    static func isLeavingFullScreen(_ low: String) -> Bool {
+        let words = low.replacingOccurrences(of: "full screen", with: "fullscreen").split(whereSeparator: \.isWhitespace)
+            .map(String.init).filter { !["the", "this", "mode", "now"].contains($0) }
+        return ["exit fullscreen", "leave fullscreen", "close fullscreen", "stop fullscreen", "end fullscreen", "quit fullscreen",
+            "get out of fullscreen", "go out of fullscreen", "exit out of fullscreen"].contains(words.joined(separator: " "))
+    }
+
+    /// "make a full screen", "I'll make it a full screen", "go full screen": filler around the same request.
+    private static func isPlainFullScreenRequest(_ low: String) -> Bool {
+        guard low.contains("full screen") || low.contains("fullscreen") else { return false }
+        let words = low.replacingOccurrences(of: "full screen", with: "fullscreen")
+            .replacingOccurrences(of: "’", with: "'").split(whereSeparator: \.isWhitespace).map(String.init)
+        let filler: Set<String> = [
+            "make", "go", "put", "do", "turn", "it", "this", "that", "you", "i", "i'll", "i'd", "will", "let's", "to",
+            "in", "into", "on", "a", "the", "window", "now", "fullscreen",
+        ]
+        return words.last == "fullscreen" && words.count <= 8 && words.allSatisfy(filler.contains)
     }
 
     private static func parseSingleTile(_ raw: String) -> (TileRegion, String?)? {
@@ -512,6 +647,8 @@ public enum NaturalIntent: Equatable, Sendable {
         default:
             break
         }
+
+        if isPlainFullScreenRequest(low) { return (.maximize, nil) }
 
         // Maximize / center a named app ("maximize Chrome", "make Telegram full screen", "Telegram full screen")
         for (prefix, region) in [
@@ -806,19 +943,6 @@ extension NaturalIntent {
             }
             if allPresent.count == 1 { return allPresent[0] }
             // 4. Fuzzy single-word/short-query edit-distance match for speech mishearings ("cobble" -> "cobalt")
-            func editDistance(_ a: [Character], _ b: [Character]) -> Int {
-                if abs(a.count - b.count) > 2 { return 3 }
-                var prev = Array(0...b.count)
-                for i in 1...a.count {
-                    var curr = [i] + Array(repeating: 0, count: b.count)
-                    for j in 1...b.count {
-                        let cost = a[i - 1] == b[j - 1] ? 0 : 1
-                        curr[j] = min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost)
-                    }
-                    prev = curr
-                }
-                return prev[b.count]
-            }
             var bestIdx: Int?
             var bestDist = Int.max
             var tied = false
@@ -832,7 +956,7 @@ extension NaturalIntent {
                     let maxAllowed = qw.count >= 6 ? 2 : 1
                     var minD = Int.max
                     for tw in tWords {
-                        let d = editDistance(qChars, Array(tw))
+                        let d = FuzzyText.distance(qChars, Array(tw))
                         if d < minD { minD = d }
                     }
                     if minD <= maxAllowed { score += minD } else { matchedAll = false; break }

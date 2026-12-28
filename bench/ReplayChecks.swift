@@ -37,6 +37,31 @@ import GliderCore
         print("PASS partial command cannot act")
         try await send("List controls")
         let original = agent.listing!.controls[0]
+        nodes[3].unsupported = true
+        try await send("Turn on Wi-Fi")
+        precondition(nodes[3].writes == 0 && !nodes[3].checked && agent.completed == 0)
+        print("PASS unsupported read-only switch stops before a fallback write")
+        nodes[3].writableSwitch = true
+        try await send("Turn on Wi-Fi")
+        precondition(nodes[3].writes == 1 && nodes[3].checked && nodes[3].pressCount == 0 && agent.completed == 1)
+        precondition(agent.timeline.entries.contains { $0.label == "Set switch directly" })
+        print("PASS unsupported press recovers through one verified direct value write")
+        nodes[3].unsupported = false
+        nodes[3].writableSwitch = false
+        nodes[3].onPress = { nodes[4].frame.origin.x += 5 }
+        try await send("Disable Wi-Fi then enable Wrap text")
+        precondition(!nodes[3].checked && nodes[4].checked && agent.completed == 2)
+        precondition(agent.timeline.entries.contains { $0.label == "Relocate switch" })
+        print("PASS moved switch recovered by same-node identity during a chain")
+        nodes[3].onPress = nil
+        try await send("Disable Wrap text")
+        nodes[3].onPress = { f.app.children[4] = Node("Wrap text", .toggle, 4) }
+        try await send("Enable Wi-Fi then enable Wrap text")
+        precondition(agent.completed == 1 && !f.app.children[4].checked)
+        print("PASS lookalike during a chain stops before a second dispatch")
+        nodes[3].onPress = nil
+        f.app.children[4] = nodes[4]
+        try await send("Disable Wi-Fi")
         nodes[0].checked = true
         try await send("Disable Dark appearance")
         precondition(!nodes[0].checked && agent.completed == 1)
@@ -127,5 +152,135 @@ import GliderCore
         try await send("List controls")
         precondition(agent.fileResults == nil, "listing controls must clear fileResults")
         print("PASS listing controls clears prior file results")
+
+        func eventually(_ condition: () -> Bool) async throws {
+            let start = ProcessInfo.processInfo.systemUptime
+            while !condition() {
+                precondition(ProcessInfo.processInfo.systemUptime - start < 4, "agent did not settle")
+                try await Task.sleep(for: .milliseconds(5))
+            }
+        }
+
+        agent.send(text: "Fill fields Name = Wrong | Project = Stale")
+        try await eventually { agent.pending != nil }
+        let previous = freshNodes[7].text
+        try await send("Actually, turn on Bookmarks")
+        precondition(agent.pending == nil && freshNodes[2].checked && freshNodes[7].text == previous)
+        print("PASS correction revokes an outstanding approval and runs the replacement")
+
+        agent.send(text: "Wait for Missing to appear then turn off Bookmarks")
+        try await eventually { agent.queuedCount == 1 && agent.said.contains("Waiting") }
+        try await send("Actually, turn off Wrap text")
+        precondition(agent.queuedCount == 0 && freshNodes[2].checked && !freshNodes[4].checked)
+        print("PASS correction cancels an in-flight wait and drops obsolete queued work")
+
+        agent.send(text: "Wait for Bookmarks to appear then turn on Wrap text")
+        agent.send(text: "Pause task")
+        precondition(agent.queuedCount == 0 && agent.said.contains("Paused"))
+        try await send("Resume task")
+        precondition(freshNodes[4].checked && agent.queuedCount == 0)
+        print("PASS resuming a pre-dispatch task rechecks the control before its next step")
+
+        agent.send(text: "Wait for Missing to appear then turn off Bookmarks")
+        try await eventually { agent.said.contains("Waiting") }
+        agent.send(text: "Pause task")
+        Focus.setup(["Dark appearance","Show pages","Bookmarks","Wi-Fi","Wrap text","Name","Project"])
+        agent.send(text: "Resume task")
+        precondition(agent.said.contains("window changed") && agent.queuedCount == 0)
+        print("PASS a paused task cannot resume in a replacement window")
+
+        let tree = Focus.root!.children
+        agent.timeline.clearFinished()
+        agent.send(text: "Wait for Missing to appear then turn on Show pages")
+        try await eventually { agent.said.contains("Waiting") }
+        precondition(agent.handleCorrection("actually", event: .partial, at: ProcessInfo.processInfo.systemUptime))
+        precondition(agent.queuedCount == 0 && agent.phase == .listening)
+        precondition(agent.timeline.entries.contains { $0.label == "Wait for control" && $0.outcome == .interrupted })
+        precondition(agent.handleCorrection("actually turn on Wi-Fi", event: .partial, at: ProcessInfo.processInfo.systemUptime))
+        precondition(!tree[3].checked)
+        precondition(agent.handleCorrection("actually turn on Wi-Fi", event: .final, at: ProcessInfo.processInfo.systemUptime))
+        try await eventually { agent.phase == .listening }
+        precondition(tree[3].checked && tree[3].pressCount == 1 && !tree[1].checked)
+        print("PASS partial correction invalidates the old queue before its replacement is final")
+
+        agent.timeline.clearFinished()
+        agent.send(text: "Wait for Show pages to appear then turn on Show pages")
+        agent.send(text: "Interrupt with wait for Bookmarks to appear then turn on Bookmarks")
+        precondition(agent.pausedCount == 1)
+        agent.send(text: "Interrupt with turn on Wrap text")
+        precondition(agent.pausedCount == 2)
+        try await eventually { agent.phase == .listening && agent.pausedCount == 0 }
+        precondition(tree[1].checked && tree[2].checked && tree[4].checked)
+        let actions = agent.timeline.entries.filter { $0.outcome == .verified }.map(\.label)
+        precondition(actions == ["Set switch", "Wait for control", "Set switch", "Wait for control", "Set switch"])
+        precondition(agent.timeline.entries.allSatisfy { $0.ended != nil && $0.milliseconds(at: 0) >= 0 })
+        print("PASS two interruptions unwind in order with queues and individual action timings intact")
+
+        agent.send(text: "Wait for Missing to appear then turn off Bookmarks")
+        agent.send(text: "Interrupt with wait for Missing to appear then turn off Wrap text")
+        agent.send(text: "Interrupt with wait for Missing to appear")
+        precondition(agent.pausedCount == 2)
+        agent.send(text: "Drop previous task")
+        agent.send(text: "Scratch that")
+        precondition(agent.pausedCount == 0 && agent.queuedCount == 1)
+        try await send("Actually, turn off Bookmarks")
+        precondition(!tree[2].checked && tree[4].checked)
+        print("PASS dropping an interrupted task discards only its own queued actions")
+
+        agent.send(text: "Wait for Missing to appear")
+        agent.send(text: "Interrupt with wait for Missing to appear")
+        agent.send(text: "Interrupt with wait for Missing to appear")
+        precondition(agent.pausedCount == 2)
+        agent.send(text: "Stop")
+        precondition(agent.pausedCount == 0 && agent.timeline.entries.allSatisfy { $0.ended != nil })
+        agent.start(listen: false)
+        print("PASS Stop clears all interruption levels and settles outstanding timeline rows")
+
+        agent.send(text: "Wait for Missing to appear")
+        for _ in 0..<8 { agent.send(text: "Interrupt with wait for Missing to appear") }
+        precondition(agent.pausedCount == 8)
+        agent.send(text: "Interrupt with turn on Bookmarks")
+        precondition(agent.pausedCount == 8 && agent.said.contains("Eight tasks"))
+        agent.stop()
+        agent.start(listen: false)
+        precondition(!tree[2].checked)
+        print("PASS the depth limit preserves paused work without dispatching a ninth interruption")
+
+        agent.timeline.clearFinished()
+        try await send("Wait for Missing to appear actually turn on Bookmarks")
+        precondition(tree[2].checked && !agent.timeline.entries.contains { $0.label == "Wait for control" })
+        try await send("Turn off Bookmarks")
+        print("PASS inline typed correction runs only its final destination")
+
+        let switchNode = Focus.root!.children[0]
+        switchNode.ignorePress = true
+        switchNode.reportTimeout = true
+        agent.send(text: "Turn on Dark appearance")
+        try await eventually { switchNode.pressCount == 1 }
+        switchNode.checked = true  // the other process completed after its AX reply timed out
+        try await eventually { agent.phase == .listening }
+        precondition(switchNode.pressCount == 1 && agent.completed == 1 && agent.said.contains("Verified"))
+        print("PASS late success after an Accessibility timeout is recovered without another press")
+
+        switchNode.reportTimeout = false
+        try await send("Turn off Dark appearance then turn on Bookmarks")
+        precondition(switchNode.pressCount == 2 && switchNode.checked && agent.completed == 0)
+        precondition(!Focus.root!.children[2].checked && agent.said.contains("verify"))
+        print("PASS ignored press is unverified and prevents the next action")
+
+        agent.send(text: "Turn off Dark appearance")
+        try await eventually { switchNode.pressCount == 3 }
+        agent.send(text: "Pause task")
+        agent.send(text: "Resume task")
+        try await Task.sleep(for: .milliseconds(50))
+        precondition(switchNode.pressCount == 3 && agent.said == "No task is paused.")
+        print("PASS an already dispatched action cannot be replayed by pause and resume")
+
+        agent.send(text: "Wait for Bookmarks to appear then turn on Bookmarks")
+        try await eventually { agent.said.contains("Waiting") }
+        agent.send(text: "Stop")
+        try await Task.sleep(for: .milliseconds(100))
+        precondition(!agent.isOn && agent.queuedCount == 0 && !Focus.root!.children[2].checked)
+        print("PASS Stop cancels the wait and prevents late follow-up input")
     }
 }

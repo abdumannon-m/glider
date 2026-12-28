@@ -19,6 +19,20 @@ You don't need to be a Swift expert to help make Glider better:
 
 ---
 
+## Teach Glider a Phrase It Got Wrong
+
+The most useful small contribution, and a good first one:
+
+1. **Write the test first.** Add the phrase and the result you expect to `Tests/GliderCoreTests/RecordedMistakesTests.swift`, then run `swift test` and watch it fail.
+2. **Fix the rule.** Everyday commands live in `NaturalIntent.swift`, searching and picking in `WebCommands.swift`, pauses and stray words in `Listening.swift`, and splitting several commands in `StreamingClauses.swift` (all in `Sources/GliderCore`).
+3. **Add a phrase that must *not* match**, so the rule stays narrow. When the words are not enough, return `nil`: the page or the AI model takes over.
+
+To add a search site, add one line to `SearchSite.all` in `WebCommands.swift`.
+
+**Never paste your own recordings into a test, issue or pull request.** Rewrite the phrase with invented names: recordings can contain messages and passwords.
+
+---
+
 ## Project Architecture
 
 Glider is split into clean Swift Package Manager targets so core intent, routing, and safety logic can be tested without launching UI:
@@ -69,6 +83,9 @@ open build/Glider.app
 ```sh
 # Offline replay checks (no UI or API keys required)
 bash bench/replay_checks.sh
+bash bench/workflows.sh --offline
+bash bench/visual/check.sh     # generated positions and an in-memory event sink
+bash bench/session/check.sh    # localhost only, no account required
 
 # Synthetic window layout test (opens two temporary fixture windows)
 bash bench/layout_windows.sh

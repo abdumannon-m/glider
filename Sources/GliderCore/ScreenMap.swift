@@ -63,7 +63,7 @@ public enum ScreenMap {
 
     /// Include relevant labels first. Preserve IDs, skip unrelated windows and omit obvious secrets.
     public static func shortlist(
-        _ items: [ScreenElement], command: String, bounds: CGRect?, focusBounds: CGRect? = nil, limit: Int = 48
+        _ items: [ScreenElement], command: String, bounds: CGRect?, focusBounds: CGRect? = nil, limit: Int? = nil
     ) -> [ScreenElement] {
         let stop: Set<String> = [
             "open", "click", "the", "show", "and", "then", "type", "with", "please",
@@ -78,6 +78,7 @@ public enum ScreenMap {
         let wantsVideo = !cmdWords.isDisjoint(with: ["video", "play", "watch"]) && !cmdWords.contains("channel")
         let inputHints: Set<String> = ["message", "write", "search", "ask", "reply", "type", "chat", "comment", "compose"]
         var scored = [(ScreenElement, Int)]()
+        var hasMatch = false
         for item in items {
             let point = CGPoint(x: item.rect.midX, y: item.rect.midY)
             guard bounds?.contains(point) != false, !item.label.lowercased().contains("sk-"),
@@ -85,6 +86,7 @@ public enum ScreenMap {
             let label = Request.normalize(item.label)
             let words = Set(label.split(separator: " ").map(String.init))
             let overlap = query.intersection(words).count
+            if overlap > 0 { hasMatch = true }
             var score = overlap * 10 + (item.fromAX ? 2 : 0) + (item.role == "field" ? 2 : 0)
             if !query.isEmpty && query.isSubset(of: words) { score += 16 }
             if wantsInput && (item.role == "field" || !words.isDisjoint(with: inputHints)) {
@@ -100,7 +102,8 @@ public enum ScreenMap {
             scored.append((item, score))
         }
         scored.sort { $0.1 == $1.1 ? $0.0.id < $1.0.id : $0.1 > $1.1 }
-        return scored.prefix(max(0, limit)).map { $0.0 }
+        // With no matching word the order says little, so the model gets to see more of the screen.
+        return scored.prefix(max(0, limit ?? (hasMatch ? 48 : 90))).map { $0.0 }
     }
 
     /// Compact wire representation sent to the text router.
@@ -170,6 +173,7 @@ public enum ScreenMap {
         while changed {
             changed = false
             let lower = s.lowercased()
+            if lower.hasPrefix("wait for ") { break }
             for p in prefixes where lower.hasPrefix(p) {
                 let rest = String(s.dropFirst(p.count)).trimmingCharacters(in: .whitespaces)
                 guard !rest.isEmpty else { break }
@@ -177,7 +181,28 @@ public enum ScreenMap {
                 changed = true
                 break
             }
+            if !changed, let request = requestAfterPraise(s) {
+                s = request
+                changed = true
+            }
         }
         return s
+    }
+
+    /// "Very good, can you open Safari" → "can you open Safari". Praise goes only when a request follows it,
+    /// so a dictated "Great job today" keeps every word.
+    private static func requestAfterPraise(_ s: String) -> String? {
+        let praise = [
+            "very good", "good job", "good", "great job", "great", "perfect", "nice", "awesome", "excellent", "cool",
+            "amazing", "thank you", "thanks", "yes", "yeah",
+        ]
+        let requests = ["can you ", "could you ", "would you ", "now ", "please "]
+        let lower = s.lowercased()
+        for p in praise where lower.hasPrefix(p) {
+            let rest = s.dropFirst(p.count).drop(while: { " ,.!".contains($0) })
+            guard rest.count < s.count - p.count else { continue }
+            if requests.contains(where: { rest.lowercased().hasPrefix($0) }) { return String(rest) }
+        }
+        return nil
     }
 }

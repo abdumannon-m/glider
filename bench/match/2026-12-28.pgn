@@ -1,0 +1,10 @@
+[Event "Glider vision practice"]
+[Site "?"]
+[Date "2026.12.28"]
+[Round "?"]
+[White "Glider gpt-6.1-terra"]
+[Black "Sjeng"]
+[Result "0-1"]
+[Termination "CHECKMATE"]
+
+1. e4 e6 2. d4 Bb4+ 3. Nc3 Ne7 4. a3 Bxc3+ 5. bxc3 O-O 6. Nf3 d5 7. exd5 Nxd5 8. c4 Ne7 9. Bd3 c5 10. O-O cxd4 11. Bb2 Nbc6 12. Re1 Qb6 13. Rb1 Qc5 14. a4 Rd8 15. Qe2 Ng6 16. Bxg6 hxg6 17. Rbd1 Qb4 18. Ba1 Qxa4 19. Nxd4 Na5 20. Qd3 Qxc4 21. Qxc4 Nxc4 22. Nf3 Bd7 23. Rd4 Bb5 24. Rxd8+ Rxd8 25. Rb1 Na3 26. Rb3 Rd1+ 27. Ne1 Rxe1# 0-1

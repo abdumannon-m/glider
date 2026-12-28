@@ -83,11 +83,11 @@ final class V06Tests: XCTestCase {
         let display = CGRect(x: 0, y: 0, width: 1440, height: 900)
         let rightHalf = CGRect(x: 720, y: 0, width: 720, height: 900)
         let items = [
-            ScreenElement(id: 1, label: "Azizbek Karimjanov", role: "text", rect: CGRect(x: 60, y: 180, width: 140, height: 22), fromAX: false),
+            ScreenElement(id: 1, label: "Marlow Karimjanov", role: "text", rect: CGRect(x: 60, y: 180, width: 140, height: 22), fromAX: false),
             ScreenElement(id: 2, label: "Write a message...", role: "field", rect: CGRect(x: 320, y: 820, width: 300, height: 34), fromAX: true),
             ScreenElement(id: 3, label: "Settings", role: "button", rect: CGRect(x: 800, y: 100, width: 90, height: 28), fromAX: true),
         ]
-        let picks = ScreenMap.shortlist(items, command: "text Azizbek saying hello", bounds: display, focusBounds: rightHalf)
+        let picks = ScreenMap.shortlist(items, command: "text Marlow saying hello", bounds: display, focusBounds: rightHalf)
         XCTAssertEqual(picks.first?.id, 1)
         XCTAssertEqual(picks[1].id, 2)
     }
@@ -154,10 +154,10 @@ final class V06Tests: XCTestCase {
 
         // YouTube shortlist: video title must outrank "Go to channel ..." avatar button
         let ytItems = [
-            ScreenElement(id: 1, label: "Go to channel GMHikaru", role: "button", rect: CGRect(x: 200, y: 406, width: 36, height: 36), fromAX: true),
-            ScreenElement(id: 2, label: "Hikaru Wins Insane Endgame 14 minutes", role: "link", rect: CGRect(x: 240, y: 380, width: 240, height: 40), fromAX: false),
+            ScreenElement(id: 1, label: "Go to channel GMMarlow", role: "button", rect: CGRect(x: 200, y: 406, width: 36, height: 36), fromAX: true),
+            ScreenElement(id: 2, label: "Marlow Wins Insane Endgame 14 minutes", role: "link", rect: CGRect(x: 240, y: 380, width: 240, height: 40), fromAX: false),
         ]
-        let ytPicks = ScreenMap.shortlist(ytItems, command: "open the video with Hikaru", bounds: CGRect(x: 0, y: 0, width: 1440, height: 900))
+        let ytPicks = ScreenMap.shortlist(ytItems, command: "open the video with Marlow", bounds: CGRect(x: 0, y: 0, width: 1440, height: 900))
         XCTAssertEqual(ytPicks.first?.id, 2)
     }
 

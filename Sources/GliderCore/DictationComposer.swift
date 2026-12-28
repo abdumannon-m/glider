@@ -142,25 +142,54 @@ public enum DictationComposer {
         "переведи на ",
     ]
 
-    private static let inlineMarkers: [String] = [
+    /// These count only when a language follows: "switch to Russian", never "switch to Safari".
+    private static let languageMarkers: [String] = [
         "continue in ", "continue writing in ", "keep writing in ",
         "now write in ", "write in ", "now type in ", "say in ",
-        "switch to ", "back to english", "in russian", "in arabic", "in french",
+        "switch to ", "translate to ", "translate into ",
+        "продолжай на ", "продолжи на ", "пиши на ", "переведи на ",
+    ]
+
+    private static let inlineMarkers: [String] = [
+        "back to english", "in russian", "in arabic", "in french",
         "in spanish", "in german", "in turkish", "in kazakh", "in uzbek",
         "in chinese", "in japanese", "in korean", "in italian", "in portuguese",
-        "translate to ", "translate into ", "translate that", "translate this",
+        "translate that", "translate this",
         "new line", "next line", "line break", "new paragraph",
         "delete last word", "make it more formal", "make it formal",
         "make it casual", "make it friendlier", "make it shorter", "make it polite",
-        "rewrite ", "rephrase ", "продолжай на ", "продолжи на ", "пиши на ", "переведи на ",
+        "rewrite ", "rephrase ",
     ]
 
     /// True if a typing/reply command contains inline translation, language switches, or editing actions
     /// that must NOT be typed literally as English words.
     public static func hasInlineDirective(_ text: String) -> Bool {
         let low = text.lowercased()
-        if inlineMarkers.contains(where: { low.contains($0) }) {
-            return true
+        if inlineMarkers.contains(where: { low.contains($0) }) { return true }
+        return languageMarkers.contains { marker in
+            guard let found = low.range(of: marker) else { return false }
+            let next = low[found.upperBound...].split(whereSeparator: \.isWhitespace).first ?? ""
+            return knownLanguages[next.trimmingCharacters(in: .punctuationCharacters)] != nil
+        }
+    }
+
+    /// True when the sentence tells Glider to go somewhere ("…can you go to Safari and…"), so it must be run, not typed.
+    static func namesAnAppToOpen(_ text: String) -> Bool {
+        let words = text.lowercased().split(whereSeparator: \.isWhitespace)
+            .map { $0.trimmingCharacters(in: .punctuationCharacters) }
+        for (i, word) in words.enumerated() {
+            var target: Int?
+            if word == "open" || word == "launch" { target = i + 1 }
+            if ["go", "switch"].contains(word), i + 1 < words.count, words[i + 1] == "to" { target = i + 2 }
+            // "can you open YouTube" is an order; "I told him to open YouTube" is part of the message.
+            let before = words[..<i].suffix(2)
+            let isOrder = i == 0 || ["please", "now", "then", "just"].contains(words[i - 1])
+                || (before.last == "you" && ["can", "could", "would", "will"].contains(before.first ?? ""))
+            guard isOrder, var start = target else { continue }
+            if start < words.count, words[start] == "the" { start += 1 }
+            for length in 1...3 where start + length <= words.count {
+                if NaturalIntent.isAppOrSiteName(words[start..<(start + length)].joined(separator: " ")) { return true }
+            }
         }
         return false
     }
@@ -203,6 +232,8 @@ public enum DictationComposer {
 
         // Never hijack commands that explicitly target another chat/field/app
         if targetsAnotherControl(stripped) { return nil }
+        // Never type a Mac command into the message being written.
+        if NaturalIntent(stripped) != nil || namesAnAppToOpen(stripped) { return nil }
 
         // 2. Leading language-switch directive:
         //    - "now continue in Russian" -> .setLanguage("Russian")

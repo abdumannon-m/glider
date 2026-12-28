@@ -45,6 +45,12 @@ extension Control {
 
 extension Agent {
     func windowAction(_ command: WindowCommand, _ focus: Focus, _ token: UInt64) async throws -> String {
+        try await timed("Window control", token, verify: true) {
+            try await performWindowAction(command, focus, token)
+        }
+    }
+
+    private func performWindowAction(_ command: WindowCommand, _ focus: Focus, _ token: UInt64) async throws -> String {
         guard permissions.control else { return "Allow Accessibility for local controls." }
         guard command != .invalid else {
             return "Use a listed control number or a short, non-sensitive field value."
@@ -106,7 +112,7 @@ extension Agent {
             phase = .acting
             times.mark(.dispatch)
             guard field.replace(value, ifUnchanged: old, in: focus) else {
-                return "Couldn’t confirm the write. Stopped without retrying."
+                throw CaptureError.failed("Couldn’t confirm the write. Stopped without retrying.")
             }
             for delay in [0, 15, 45, 100, 200] {
                 if delay > 0 { try await Task.sleep(for: .milliseconds(delay)) }
@@ -118,7 +124,7 @@ extension Agent {
                     return "Verified \(field.item.label)."
                 }
             }
-            return "Field result unverified. Stopped without retrying."
+            throw CaptureError.failed("Field result unverified. Stopped without retrying.")
         case .invalid: return "Unsupported command."
         }
     }

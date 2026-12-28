@@ -97,6 +97,7 @@ final class Agent: ObservableObject {
     @Published var privateModeBundleID: String = UserDefaults.standard.string(forKey: "privateModeBundleID") ?? "" {
         didSet {
             UserDefaults.standard.set(privateModeBundleID, forKey: "privateModeBundleID")
+            if privateModeBundleID != oldValue { resetSession() }
             capturer.privateBundleID = privateModeBundleID.isEmpty ? nil : privateModeBundleID
         }
     }
@@ -203,12 +204,6 @@ final class Agent: ObservableObject {
             return !FrameGate.differs(fingerprint, freshFP, pixelThreshold: 8, fraction: 0.004)
         }
     }
-    private struct TurnRecord {
-        let at: TimeInterval
-        let app: String
-        let command: String
-        let summary: String
-    }
     private struct QueuedCommand {
         let text: String
         let spokenAt: TimeInterval?
@@ -222,11 +217,62 @@ final class Agent: ObservableObject {
     private var currentCommandText = ""
     private var currentCommandSteps: [String] = []
     private var lastCommandContext: (command: String, at: TimeInterval, steps: [String])?
-    private var recentTurns: [TurnRecord] = []
+    @Published var aiSession = AISession()
+    @Published var sessionStorageError = false
+    @Published var rememberSession = UserDefaults.standard.bool(forKey: "rememberAISession") {
+        didSet {
+            guard fixturePID == nil else { return }
+            UserDefaults.standard.set(rememberSession, forKey: "rememberAISession")
+            if rememberSession { persistSession() }
+            else {
+                sessionScope = nil
+                aiSession = AISession()
+                sessionStorageError = !SessionMemory.save(aiSession)
+            }
+        }
+    }
+    var sessionScope: (String, String)?
+    var excludeFromSession = false
+    private struct PausedCommand {
+        let id = UUID()
+        let parent: UUID?
+        let text: String
+        let tail: [QueuedCommand]
+        let focus: Focus
+        let mode: ExecutionMode
+        let engine: Engine
+        let lockedApp: String
+        let visual: VisualCheckpoint?
+        let at = ProcessInfo.processInfo.systemUptime
+    }
+    @Published private(set) var pausedCount = 0
+    @Published var visualStatus: VisualStatus?
+    private var visualRun: VisualRun?
+    func bindVisualRun(_ run: VisualRun, focus: Focus) {
+        visualRun = run
+        instructionFocus = focus
+    }
+    @Published var visualState: ScreenMotion.State?
+    @Published var recoveryLabel: String?
+    var recoveryAttempts = 0
+    @Published var timeline = ExecutionTimeline()
+    private var pausedCommands: [PausedCommand] = [] {
+        didSet { pausedCount = pausedCommands.count }
+    }
+    private var returnTo: UUID?
+    private var correction = StreamingCorrection()
+    private var correctionParent: UUID?
+    private var activeInstruction: String?
+    private var instructionFocus: Focus?
     private var commandQueue: [QueuedCommand] = []
     private var isExecutingCommand = false
     var lastTurnWasAnswer = false
     private var clauseSplitter = StreamingClauseSplitter()
+    private var joiner = UtteranceJoiner()
+    private var joinerTimeout: Task<Void, Never>?
+    var pageHint: PageHint?
+    var isChoosingVideo = false
+    var lastRepeatable: (intent: NaturalIntent, at: TimeInterval)?
     private var dictationJob: Task<Void, Never>?
     private var dictationToken = UUID()
     private var wakeFollowUpUntil: TimeInterval = 0
@@ -239,8 +285,8 @@ final class Agent: ObservableObject {
     var recentAppPIDs: [pid_t] = []
     private var appObserver: NSObjectProtocol?
     let overlay = Overlay()
-    private let capturer = ScreenCapturer()
-    private let hands = InputExecutor()
+    let capturer = ScreenCapturer()
+    let hands = InputExecutor()
     private let voiceIO = VoiceIO()
     private let speech = Dictation()
     private var connection: RealtimeConnection?
@@ -268,7 +314,7 @@ final class Agent: ObservableObject {
     private var duplicateCall = false
     private var spokenTurn = false
     private var visionReady = false
-    private let fixturePID: pid_t?
+    let fixturePID: pid_t?
 
     init(fixturePID: pid_t? = nil) {
         self.fixturePID = fixturePID
@@ -282,6 +328,10 @@ final class Agent: ObservableObject {
             primeVision = true
         }
         if fixturePID == nil {
+            if rememberSession, let saved = SessionMemory.read() {
+                aiSession = saved
+                expireSession()
+            }
             let myPID = ProcessInfo.processInfo.processIdentifier
             if let front = NSWorkspace.shared.frontmostApplication,
                 front.activationPolicy == .regular, front.processIdentifier != myPID
@@ -382,8 +432,10 @@ final class Agent: ObservableObject {
         said = ""
         lastCost = ""
         micLevel = 0
-        overlay.rebuild()
-        overlay.setActive(true)
+        if fixturePID == nil {
+            overlay.rebuild()
+            overlay.setActive(true)
+        }
         phase = .listening
         recorder.recordDiagnostic(
             "start",
@@ -431,6 +483,10 @@ final class Agent: ObservableObject {
     }
 
     private func cancelWork(keepPreparedDisplay: Bool = false, stopDictation: Bool = true) {
+        visualRun = nil
+        visualStatus = nil
+        visualState = nil
+        recoveryLabel = nil
         prediction?.cancel()
         prediction = nil
         preview = nil
@@ -440,13 +496,22 @@ final class Agent: ObservableObject {
         stopTTS()
         priming?.cancel()
         priming = nil
+        timeline.closeRunning(.cancelled)
+        returnTo = nil
         turn.invalidate()
         job?.cancel()
         job = nil
         isExecutingCommand = false
+        activeInstruction = nil
+        instructionFocus = nil
         idleStop?.cancel()
         if stopDictation {
             stopDictationOnly()
+            joinerTimeout?.cancel()
+            joiner.reset()
+            clauseSplitter.reset()
+            correction = StreamingCorrection()
+            correctionParent = nil
             commandQueue.removeAll()
             queuedCount = 0
         }
@@ -461,7 +526,11 @@ final class Agent: ObservableObject {
         spokenTurn = false
         liveSteps = 0
     }
-    func stop(reason: String? = nil) {
+    func stop(reason: String? = nil, clearSession: Bool = true) {
+        if clearSession { resetSession() }
+        pausedCommands.removeAll()
+        lastCommandContext = nil
+        pageHint = nil
         recorder.recordDiagnostic("stop", details: ["reason": reason ?? "", "phase": "\(phase)"])
         if phase == .thinking || phase == .acting || phase == .needsYou {
             recorder.finishTurn(
@@ -502,7 +571,7 @@ final class Agent: ObservableObject {
         // In Background and Guide modes, the user keeps working with their own mouse/keyboard without pausing Glider.
         if executionMode == .background || executionMode == .guide { return }
         // Never cancel while Glider is only thinking just because the user brushed the trackpad.
-        if moveOnly && phase == .thinking { return }
+        if moveOnly && phase == .thinking && visualRun == nil { return }
         guard phase == .acting || phase == .thinking else { return }
         if !currentCommandText.isEmpty {
             lastCommandContext = (currentCommandText, ProcessInfo.processInfo.systemUptime, currentCommandSteps)
@@ -537,8 +606,14 @@ final class Agent: ObservableObject {
         guard isOn, turn.accepts(token), !Task.isCancelled else { throw CancellationError() }
     }
     private func begin() {
+        sessionScope = nil
+        excludeFromSession = false
+        recoveryAttempts = 0
+        visualState = nil
+        recoveryLabel = nil
         phase = .thinking
         started = ProcessInfo.processInfo.systemUptime
+        timeline.start(mode == .live ? "Live turn" : "Command", now: started)
         times = StepTimes(now: started)
         completed = 0
         usedPreparation = false
@@ -549,26 +624,6 @@ final class Agent: ObservableObject {
     }
     func bill(_ amount: Double?) {
         if let amount, let d = dollars { dollars = d + amount } else { dollars = nil }
-    }
-    private func recordTurnMemory(command: String, outcome: String) {
-        guard fixturePID == nil, !command.isEmpty else { return }
-        let appName = NSWorkspace.shared.frontmostApplication?.localizedName ?? "Mac"
-        let stepsDesc = currentCommandSteps.isEmpty
-            ? SessionRedactor.sanitize(outcome)
-            : SessionRedactor.sanitize(currentCommandSteps.suffix(3).joined(separator: "; ")) + " -> " + SessionRedactor.sanitize(outcome)
-        recentTurns.append(TurnRecord(
-            at: ProcessInfo.processInfo.systemUptime,
-            app: appName,
-            command: SessionRedactor.sanitize(command),
-            summary: String(stepsDesc.prefix(220))))
-        if recentTurns.count > 6 { recentTurns.removeFirst(recentTurns.count - 6) }
-    }
-    private func recentConversationLines() -> [String] {
-        let now = ProcessInfo.processInfo.systemUptime
-        return recentTurns
-            .filter { now - $0.at < 300 }
-            .suffix(4)
-            .map { "- [\($0.app)] User: \"\($0.command)\" -> \($0.summary)" }
     }
     private func speakReply(_ text: String) {
         guard fixturePID == nil, !text.isEmpty else { return }
@@ -609,9 +664,21 @@ final class Agent: ObservableObject {
         }
     }
     private func finish(_ message: String, error: String? = nil, cancelled: Bool = false) {
+        visualRun = nil
+        visualStatus = nil
+        timeline.closeRunning(cancelled ? .cancelled : error == nil ? .finished : .failed)
         screenSnapshot = nil
         job = nil
         isExecutingCommand = false
+        activeInstruction = nil
+        instructionFocus = nil
+        if cancelled || error != nil {
+            lastCommandContext = nil
+            recorder.recordRoute("stopped", detail: "Discarded \(commandQueue.count) pending steps")
+            commandQueue.removeAll()
+            queuedCount = 0
+            pageHint = nil
+        }
         said = message
         // Show the reply card ONLY for real Q&A / ChatGPT answers or longer explanations — never spam a bubble after routine actions.
         if lastTurnWasAnswer && !message.isEmpty {
@@ -623,7 +690,7 @@ final class Agent: ObservableObject {
         liveFrame = nil
         liveFocus = nil
         lastCost = dollars.map { $0 == 0 ? "$0 API" : String(format: "~$%.6f API", $0) } ?? "API cost unknown"
-        if !currentCommandText.isEmpty && (cancelled || error != nil || !currentCommandSteps.isEmpty) {
+        if !currentCommandText.isEmpty && !cancelled && error == nil && !currentCommandSteps.isEmpty {
             lastCommandContext = (currentCommandText, ProcessInfo.processInfo.systemUptime, currentCommandSteps)
         }
         if !cancelled && error == nil && !currentCommandText.isEmpty {
@@ -645,9 +712,14 @@ final class Agent: ObservableObject {
             String(format: "Total %.0f ms · ", (ProcessInfo.processInfo.systemUptime - started) * 1000)
                 + lastCost)
         // If more commands are already queued from live streaming or follow-ups, execute the next one immediately!
-        if fixturePID == nil && isOn && !cancelled && !commandQueue.isEmpty {
+        if isOn && !cancelled && error == nil && !commandQueue.isEmpty {
             drainCommandQueue()
             return
+        }
+        if let parent = returnTo {
+            returnTo = nil
+            if !cancelled, error == nil, times.offsets[.verified] != nil, pausedCommands.last?.id == parent,
+                resumePaused(automatic: true, spokenAt: speechEnded) { return }
         }
         if shouldSpeak {
             speakReply(lastTurnWasAnswer ? message : (message.hasPrefix("Verified") ? "Done." : message))
@@ -660,7 +732,7 @@ final class Agent: ObservableObject {
             if !Task.isCancelled, self.turn.accepts(epoch), self.phase == .listening { self.capturer.stop() }
         }
         resumeDictation?.cancel()
-        if speechEnded != nil && isOn && mode != .live && micOn && continuousVoice && permissions.mic && fixturePID == nil && !cancelled && error == nil && !dictating {
+        if speechEnded != nil && isOn && mode != .live && micOn && continuousVoice && permissions.mic && fixturePID == nil && !dictating {
             resumeDictation = Task { [weak self] in
                 try? await Task.sleep(for: .milliseconds(250))
                 guard !Task.isCancelled, let self, self.isOn, self.mode != .live, self.micOn,
@@ -677,9 +749,160 @@ final class Agent: ObservableObject {
         wakeFollowUpUntil = ProcessInfo.processInfo.systemUptime + 25.0
         wakeActive = true
     }
+    /// The child owns its return address. A separate later command must never wake a stale parent.
+    @discardableResult
+    private func resumePaused(automatic: Bool, spokenAt: TimeInterval?) -> Bool {
+        guard !isExecutingCommand else { said = "Finish or cancel this task first."; return false }
+        guard let saved = pausedCommands.last else { said = "No task is paused."; return false }
+        guard ProcessInfo.processInfo.systemUptime - saved.at < 60, saved.focus.valid(),
+            executionMode == saved.mode, mode == saved.engine, privateModeBundleID == saved.lockedApp
+        else {
+            if automatic {
+                said = "Return to the original window and say “resume task”."
+            } else {
+                pausedCommands.removeLast()
+                said = "The paused task expired or its window changed. Ask again."
+            }
+            return false
+        }
+        pausedCommands.removeLast()
+        screenSnapshot = nil
+        windowIndex.reset()
+        submit(saved.text, spokenAt: spokenAt, expectedFocus: saved.focus, fromDictation: spokenAt != nil,
+            preserveDictation: true, parent: saved.parent, checkpoint: saved.visual)
+        if isExecutingCommand { commandQueue = saved.tail; queuedCount = commandQueue.count }
+        return isExecutingCommand
+    }
+
+    private func canPushInterruption() -> Bool {
+        let cutoff = ProcessInfo.processInfo.systemUptime - 60
+        pausedCommands.removeAll { $0.at < cutoff }
+        guard pausedCommands.count < 8 else {
+            said = "Eight tasks are paused. Drop a previous task before interrupting again."
+            return false
+        }
+        return true
+    }
+
+    private func suspendCurrent() -> UUID? {
+        let visual = visualRun?.state
+        let resumable = visual != nil && phase != .acting && visual?.progress.pending == nil
+        guard let activeInstruction, resumable || (times.offsets[.dispatch] == nil && completed == 0),
+            let focus = instructionFocus, focus.window != nil, focus.valid(), pausedCommands.count < 8
+        else { return nil }
+        let saved = PausedCommand(parent: returnTo, text: activeInstruction, tail: commandQueue, focus: focus,
+            mode: executionMode, engine: mode, lockedApp: privateModeBundleID, visual: visual)
+        pausedCommands.append(saved)
+        if visual != nil {
+            let id = saved.id
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(60))
+                self?.pausedCommands.removeAll { $0.id == id }
+            }
+        }
+        return saved.id
+    }
+
+    private func interruptCurrent(spokenAt: TimeInterval?) {
+        if isExecutingCommand {
+            recorder.finishTurn(outcome: "Interrupted by user.", completedSteps: completed, times: times,
+                dollars: dollars, costLabel: lastCost, cancelled: true)
+        }
+        timeline.closeRunning(.interrupted)
+        cancelWork(stopDictation: spokenAt == nil && dictating)
+        commandQueue.removeAll()
+        queuedCount = 0
+        lastCommandContext = nil
+        joinerTimeout?.cancel()
+        joiner.reset()
+        screenSnapshot = nil
+        pageHint = nil
+        clearListing()
+        windowIndex.reset()
+        fileResults = nil
+        phase = .listening
+    }
+
+    private func runReplacement(_ text: String, spokenAt: TimeInterval?, parent: UUID?) {
+        let steps = StreamingClauseSplitter.splitChainedFinal(text)
+        guard let first = steps.first, isOn else { return }
+        submit(first, spokenAt: spokenAt, fromDictation: spokenAt != nil, preserveDictation: true, parent: parent)
+        guard isExecutingCommand else { return }
+        commandQueue = steps.dropFirst().map { QueuedCommand(text: $0, spokenAt: spokenAt, fromDictation: spokenAt != nil) }
+        queuedCount = commandQueue.count
+    }
+
+    /// Called only on user input, after wake-word filtering. Never interpret model output as steering.
+    private func steer(_ text: String, spokenAt: TimeInterval? = nil) -> Bool {
+        guard let directive = TaskSteering(text, active: activeInstruction) else { return false }
+        if directive == .stop { stop(reason: "Stopped."); return true }
+        guard mode != .live else { return false }
+        guard isOn else { return true }
+        switch directive {
+        case .resume:
+            resumePaused(automatic: false, spokenAt: spokenAt)
+        case .dropPrevious:
+            if let dropped = pausedCommands.popLast() {
+                if returnTo == dropped.id { returnTo = dropped.parent }
+                said = "Removed the previous task."
+            } else { said = "No task is paused." }
+        case .discard:
+            let hadParent = returnTo != nil && returnTo == pausedCommands.last?.id
+            interruptCurrent(spokenAt: spokenAt)
+            if hadParent { resumePaused(automatic: true, spokenAt: spokenAt) }
+            else { said = "Task cancelled." }
+        case .replace(let replacement):
+            let parent = returnTo
+            interruptCurrent(spokenAt: spokenAt)
+            runReplacement(replacement, spokenAt: spokenAt, parent: parent)
+        case .interrupt(let child):
+            guard canPushInterruption() else { return true }
+            let parent = suspendCurrent()
+            interruptCurrent(spokenAt: spokenAt)
+            runReplacement(child, spokenAt: spokenAt, parent: parent)
+        case .pause:
+            guard isExecutingCommand else { said = "No task is running."; return true }
+            guard canPushInterruption() else { return true }
+            let saved = suspendCurrent()
+            interruptCurrent(spokenAt: spokenAt)
+            said = saved == nil ? "Stopped. I can’t safely replay this step."
+                : "Paused. Say “resume task” in this window within a minute."
+        case .stop: break
+        }
+        return true
+    }
+
+    /// Receives cumulative recognizer hypotheses. The first correction cancels the obsolete
+    /// task before waiting for a revised verb or destination. No partial can approve a review.
+    func handleCorrection(_ text: String, event: StreamingCorrection.Event, at time: TimeInterval) -> Bool {
+        guard isOn, mode != .live else { return false }
+        let update = correction.update(text, active: activeInstruction, event: event)
+        defer {
+            if event == .final { correction = StreamingCorrection(); correctionParent = nil }
+        }
+        switch update {
+        case .pass: return false
+        case .hold: return true
+        case .stop: stop(reason: "Stopped.")
+        case .append(let tail):
+            for step in tail { enqueueVoiceCommand(step, spokenAt: time, fromDictation: true) }
+        case .cancel, .replace:
+            if isExecutingCommand { correctionParent = returnTo }
+            interruptCurrent(spokenAt: time)
+            clauseSplitter.reset()
+            if case .replace(let replacement) = update {
+                runReplacement(replacement, spokenAt: time, parent: correctionParent)
+            } else {
+                said = "Listening for the correction…"
+            }
+        }
+        return true
+    }
+
     private func enqueueVoiceCommand(_ text: String, spokenAt: TimeInterval?, fromDictation: Bool) {
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty, isOn else { return }
+        if steer(clean, spokenAt: spokenAt) { return }
         if !isExecutingCommand && commandQueue.isEmpty {
             submit(clean, spokenAt: spokenAt, expectedFocus: nil, fromDictation: fromDictation, preserveDictation: true)
         } else {
@@ -698,7 +921,7 @@ final class Agent: ObservableObject {
         }
         let next = commandQueue.removeFirst()
         queuedCount = commandQueue.count
-        submit(next.text, spokenAt: next.spokenAt, expectedFocus: nil, fromDictation: next.fromDictation, preserveDictation: true)
+        submit(next.text, spokenAt: next.spokenAt, expectedFocus: nil, fromDictation: next.fromDictation, preserveDictation: true, parent: returnTo)
     }
     func dictate(preserveStatus: Bool = false) {
         if dictating {
@@ -718,6 +941,8 @@ final class Agent: ObservableObject {
         }
         stopTTS()
         clauseSplitter.reset()
+        correction = StreamingCorrection()
+        correctionParent = nil
         dictating = true
         if !isExecutingCommand { phase = .listening }
         if !preserveStatus {
@@ -766,6 +991,15 @@ final class Agent: ObservableObject {
             }
         }
         let lang = speechLanguage
+        speech.onPause = { [weak self] text in
+            guard let self, self.dictationToken == dToken, self.isOn,
+                !self.hearRevision(text, event: .pause), let source = self.streamSource(text, language: lang),
+                let command = self.clauseSplitter.commitAtPause(source)
+            else { return }
+            self.log("Started at the pause: \(command)")
+            if self.wakeWordRequired { self.bumpWakeWindow() }
+            self.enqueueVoiceCommand(command, spokenAt: ProcessInfo.processInfo.systemUptime, fromDictation: true)
+        }
         let cloudKey = (lang == .auto && mode != .local) ? KeyStore.load() : nil
         dictationJob = Task {
             do {
@@ -777,23 +1011,15 @@ final class Agent: ObservableObject {
                     if let text, !text.isEmpty { self.said = text }
                     if !final, let text {
                         self.recorder.recordPartialTranscript(text)
+                        if self.hearRevision(text, event: .partial) { return }
                         if !self.isExecutingCommand { self.prepare(text) }
                         // Real-time incremental clause streaming: dispatch completed safe leading actions
                         // BEFORE the user finishes a long multi-action sentence!
-                        if self.fixturePID == nil && !self.strictConfirmations && lang != .auto {
-                            let wakeOK = !self.wakeWordRequired
-                                || ProcessInfo.processInfo.systemUptime < self.wakeFollowUpUntil
-                                || Self.stripWakeWordIfPresent(text).matched
-                            if wakeOK {
-                                let streamSource = self.wakeWordRequired ? Self.stripWakeWordIfPresent(text).command : text
-                                let readyClauses = self.clauseSplitter.consumePartial(streamSource)
-                                for clause in readyClauses {
-                                    self.log("Streamed early: \(clause)")
-                                    if self.wakeWordRequired {
-                                        self.bumpWakeWindow()
-                                    }
-                                    self.enqueueVoiceCommand(clause, spokenAt: ProcessInfo.processInfo.systemUptime, fromDictation: true)
-                                }
+                        if let source = self.streamSource(text, language: lang) {
+                            for clause in self.clauseSplitter.consumePartial(source) {
+                                self.log("Streamed early: \(clause)")
+                                if self.wakeWordRequired { self.bumpWakeWindow() }
+                                self.enqueueVoiceCommand(clause, spokenAt: ProcessInfo.processInfo.systemUptime, fromDictation: true)
                             }
                         }
                     }
@@ -816,7 +1042,7 @@ final class Agent: ObservableObject {
                             self.resumeDictation = Task { [weak self] in
                                 try? await Task.sleep(for: .milliseconds(delayMs))
                                 guard !Task.isCancelled, let self, self.isOn, self.mode != .live, self.micOn,
-                                    !self.dictating, self.pending == nil
+                                    !self.dictating
                                 else { return }
                                 self.dictate(preserveStatus: true)
                             }
@@ -857,9 +1083,33 @@ final class Agent: ObservableObject {
                                 return
                             }
                         }
-                        let remaining = self.clauseSplitter.finish(effective)
+                        if self.handleCorrection(effective, event: .final, at: self.speech.endTime ?? ProcessInfo.processInfo.systemUptime) {
+                            scheduleContinueListening()
+                            return
+                        }
+                        if !self.clauseSplitter.hasStarted,
+                            self.steer(effective, spokenAt: self.speech.endTime ?? ProcessInfo.processInfo.systemUptime)
+                        {
+                            scheduleContinueListening()
+                            return
+                        }
+                        // A spoken correction can revoke a review. Ordinary speech cannot approve it.
+                        if self.pending != nil {
+                            scheduleContinueListening()
+                            return
+                        }
+                        let answering = self.replyIsAnswer && !self.reply.isEmpty
+                        let labels = self.screenSnapshot?.elements.map(\.label) ?? []
+                        if !self.joiner.isWaiting, !self.clauseSplitter.hasStarted,
+                            VoiceNoise.isStray(effective, visibleLabels: labels, answering: answering)
+                        {
+                            self.recorder.abortDictation(reason: "Ignored a stray word.")
+                            if !self.isExecutingCommand { self.said = "Heard only “\(effective)”, so nothing was done." }
+                            scheduleContinueListening()
+                            return
+                        }
                         let endAt = self.speech.endTime ?? ProcessInfo.processInfo.systemUptime
-                        for clause in remaining {
+                        for clause in self.completeClauses(effective) {
                             self.enqueueVoiceCommand(clause, spokenAt: endAt, fromDictation: true)
                         }
                         // Immediately keep listening for follow-up commands while queued actions execute!
@@ -874,6 +1124,60 @@ final class Agent: ObservableObject {
                     if !isExecutingCommand { said = error.localizedDescription }
                 }
             }
+        }
+    }
+    private func hearRevision(_ text: String, event: StreamingCorrection.Event) -> Bool {
+        let wake = Self.stripWakeWordIfPresent(text)
+        let now = ProcessInfo.processInfo.systemUptime
+        guard !wakeWordRequired || wake.matched || now < wakeFollowUpUntil else { return false }
+        let allowedEvent: StreamingCorrection.Event = strictConfirmations || pending != nil ? .partial : event
+        let handled = handleCorrection(wakeWordRequired ? wake.command : text, event: allowedEvent, at: now)
+        if handled && wakeWordRequired && isOn { bumpWakeWindow() }
+        return handled
+    }
+
+    /// The words that may run before the sentence ends, or nil when nothing may.
+    private func streamSource(_ text: String, language: SpeechLanguage) -> String? {
+        guard fixturePID == nil, pending == nil, !strictConfirmations, language != .auto, !joiner.isWaiting else { return nil }
+        let wake = Self.stripWakeWordIfPresent(text)
+        guard !wakeWordRequired || wake.matched || ProcessInfo.processInfo.systemUptime < wakeFollowUpUntil else { return nil }
+        let source = wakeWordRequired ? wake.command : text
+        guard VisualGoal(ScreenMap.stripConversational(source)) == nil, TaskSteering(source, active: activeInstruction) == nil else { return nil }
+        return source
+    }
+    /// Splits a finished utterance into commands, holding back an ending that a pause cut off.
+    private func completeClauses(_ spoken: String) -> [String] {
+        joinerTimeout?.cancel()
+        if VisualGoal(ScreenMap.stripConversational(spoken)) != nil && !clauseSplitter.hasStarted {
+            joiner.reset()
+            return [spoken]
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        var clauses: [String]
+        if clauseSplitter.hasStarted {
+            joiner.reset()
+            clauses = clauseSplitter.finish(spoken)
+            guard let last = clauses.last, case .waitForMore(let held) = joiner.hear(last, at: now) else { return clauses }
+            clauses.removeLast()
+            waitForRest(of: held)
+            return clauses
+        }
+        switch joiner.hear(spoken, at: now) {
+        case .run(let whole):
+            if whole != spoken { log("Joined: \(whole)") }
+            return StreamingClauseSplitter.splitChainedFinal(whole)
+        case .waitForMore(let held):
+            waitForRest(of: held)
+            return []
+        }
+    }
+    private func waitForRest(of held: String) {
+        recorder.recordDiagnostic("waiting_for_rest", details: ["words": held.split(separator: " ").count])
+        if !isExecutingCommand { said = "“\(held)…” Go on." }
+        joinerTimeout = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(UtteranceJoiner.patience + 0.05))
+            guard !Task.isCancelled, let self, let dropped = self.joiner.expire(at: ProcessInfo.processInfo.systemUptime) else { return }
+            if !self.isExecutingCommand { self.said = "I only heard “\(dropped)…”. Say the whole thing again." }
         }
     }
     private func warmScreenSnapshot(focus: Focus?) {
@@ -914,10 +1218,37 @@ final class Agent: ObservableObject {
             }
         }
     }
-    func send(text: String) { submit(text) }
+    func send(text: String) {
+        if mode != .live {
+            var typed = StreamingCorrection()
+            switch typed.update(text, active: activeInstruction, event: .final) {
+            case .replace(let replacement):
+                if !isOn { start(listen: false) }
+                let parent = returnTo
+                interruptCurrent(spokenAt: nil)
+                runReplacement(replacement, spokenAt: nil, parent: parent)
+                return
+            case .cancel:
+                if isOn { interruptCurrent(spokenAt: nil); said = "Waiting for a new instruction." }
+                return
+            case .stop: stop(reason: "Stopped."); return
+            default: break
+            }
+        }
+        if steer(text) { return }
+        if VisualGoal(ScreenMap.stripConversational(text)) != nil { return submit(text) }
+        // Typed commands may hold several steps too: "open Safari, open YouTube, play the match highlights".
+        let steps = mode != .live && (fixturePID == nil || text.lowercased().hasPrefix("wait for ")) ? StreamingClauseSplitter.splitChainedFinal(text) : []
+        guard steps.count > 1 else { return submit(text) }
+        submit(steps[0])
+        guard isExecutingCommand else { return }
+        commandQueue += steps.dropFirst().map { QueuedCommand(text: $0, spokenAt: nil, fromDictation: false) }
+        queuedCount = commandQueue.count
+    }
     private func submit(
         _ text: String, spokenAt: TimeInterval? = nil, expectedFocus: Focus? = nil,
-        fromDictation: Bool = false, preserveDictation: Bool = false
+        fromDictation: Bool = false, preserveDictation: Bool = false, parent: UUID? = nil,
+        checkpoint: VisualCheckpoint? = nil
     ) {
         let rawTrimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         var t = fixturePID == nil ? ScreenMap.stripConversational(rawTrimmed) : rawTrimmed
@@ -934,6 +1265,10 @@ final class Agent: ObservableObject {
                 currentCommandSteps = []
             }
         }
+        if mode == .live, VisualGoal(t) != nil {
+            said = "Switch to Smart in Settings for sustained visual tasks."
+            return
+        }
         if mode == .live, isOn, phase != .listening && phase != .connecting { stop() }
         if !isOn { start(listen: false) }
         guard isOn else { return }
@@ -947,10 +1282,13 @@ final class Agent: ObservableObject {
             keepPreparedDisplay: warmingDisplay && prepared?.intent == QuickIntent(t) && prepared?.intent.visual == true,
             stopDictation: !preserveDictation)
         isExecutingCommand = true
+        returnTo = parent
+        activeInstruction = rawTrimmed
+        instructionFocus = expectedFocus ?? Focus()
         begin()
         speechEnded = spokenAt
         recorder.beginSubmission(
-            text: t, mode: mode.rawValue, focusBundle: (expectedFocus ?? Focus())?.bundle ?? "unknown",
+            text: t, mode: mode.rawValue, focusBundle: instructionFocus?.bundle ?? "unknown",
             spokenAt: spokenAt, fromDictation: fromDictation)
         if mode == .live {
             liveTyped = t
@@ -961,7 +1299,7 @@ final class Agent: ObservableObject {
         let token = turn.epoch
         job = Task {
             do {
-                let result = try await route(t, rawText: rawTrimmed, token, prepared, expectedFocus)
+                let result = try await route(t, rawText: rawTrimmed, token, prepared, expectedFocus, checkpoint)
                 try check(token)
                 finish(result)
             } catch {
@@ -970,23 +1308,25 @@ final class Agent: ObservableObject {
                 let reason =
                     error is CancellationError ? "Stopped. The target changed." : error.localizedDescription
                 finish(
-                    completed > 0 ? "Completed \(completed) steps. Stopped before finishing the plan." : reason,
+                    completed > 0 ? "Completed \(completed) steps. \(reason)" : reason,
                     error: error is CancellationError ? nil : error.localizedDescription,
                     cancelled: error is CancellationError)
             }
         }
     }
 
-    private func route(_ text: String, rawText: String = "", _ token: UInt64, _ prepared: Preparation?, _ expectedFocus: Focus?) async throws
+    private func route(_ text: String, rawText: String = "", _ token: UInt64, _ prepared: Preparation?, _ expectedFocus: Focus?, _ checkpoint: VisualCheckpoint?) async throws
         -> String
     {
+        try check(token)
         let rawOrText = rawText.isEmpty ? text : rawText
         let focus = Focus()
         if let fixturePID {
             guard let focus, focus.pid == fixturePID, mode == .local else { throw CancellationError() }
         }
-        if strictConfirmations {
-            guard expectedFocus?.valid() != false else { throw CancellationError() }
+        guard expectedFocus?.valid() != false else { throw CancellationError() }
+        if fixturePID == nil, let goal = VisualGoal(text) {
+            return try await pursue(goal, focus: focus, token: token, saved: checkpoint)
         }
         // Voice-controlled reply card dismissal & live redesign ("make your output a little bit bigger and in different color").
         if fixturePID == nil,
@@ -1017,7 +1357,9 @@ final class Agent: ObservableObject {
                 if let cfg = activeRouterConfig() {
                     recorder.recordRoute("reply_style_ai", detail: SessionRedactor.sanitize(req))
                     phase = .thinking
-                    let styled = try await Router.styleReply(cfg, request: req, current: replyStyle)
+                    let styled = try await timed("Style reply", token) {
+                        try await Router.styleReply(cfg, request: req, current: replyStyle)
+                    }
                     try check(token)
                     times.mark(.reply)
                     bill(styled.dollars)
@@ -1034,6 +1376,9 @@ final class Agent: ObservableObject {
         if fixturePID == nil, executionMode == .guide {
             return try await runGuideMode(rawOrText, focus: focus, token: token)
         }
+        if let wait = ControlWait(rawOrText) {
+            return try await waitForControl(wait, in: focus, token)
+        }
         // Smart live-translating dictation & inline actions when an editable non-password field is focused
         // (e.g. "type I'm testing Glider, now continue in Russian how are you, now continue in Arabic see you tomorrow").
         if fixturePID == nil, !strictConfirmations, !executionMode.isReadOnly, permissions.control, let focus {
@@ -1047,11 +1392,12 @@ final class Agent: ObservableObject {
                 }
             }
             // Instant 0-ms local typing when a plain text field is focused and there are no inline translation/edit directives.
-            if AX.isEditableFocusedElement(pid: focus.pid), let directType = Self.parseDirectTypeCommand(text) {
+            if AX.isEditableFocusedElement(pid: focus.pid), let directType = DirectTyping(text) {
                 recorder.recordRoute("local_type", detail: "Type “\(SessionRedactor.sanitize(directType.text))”")
                 phase = .acting
                 times.mark(.dispatch)
                 let isChat = DictationComposer.isChatApp(bundleID: focus.bundle)
+                let typing = timeline.start("Type text")
                 try await hands.type(directType.text, shiftReturnForNewline: isChat) { [weak self] in
                     guard let self, self.turn.accepts(token), !Task.isCancelled else { return false }
                     if let cur = AX.focusedElement(),
@@ -1061,6 +1407,7 @@ final class Agent: ObservableObject {
                     }
                     return NSWorkspace.shared.frontmostApplication?.processIdentifier == focus.pid
                 }
+                timeline.end(typing, .finished)
                 if directType.submit {
                     try await Task.sleep(for: .milliseconds(35))
                     try check(token)
@@ -1106,8 +1453,11 @@ final class Agent: ObservableObject {
                 }
             }
             recorder.recordRoute("natural", detail: "\(intent)")
+            let snapshot = screenSnapshot
             screenSnapshot = nil
-            return try await natural(intent, focus, token)
+            if let message = try await attempt(intent, focus, token) { return message }
+            try check(token)
+            screenSnapshot = snapshot
         }
         if fixturePID == nil, let runningApp = matchRunningApp(for: text) {
             let appName = runningApp.localizedName ?? "App"
@@ -1161,9 +1511,11 @@ final class Agent: ObservableObject {
             if !chatQ.needsScreenContext || (pageText?.count ?? 0) >= 20 {
                 recorder.recordRoute("chat_qa", detail: "\(cfg.provider.rawValue) · \(chatQ.needsScreenContext ? "with page text" : "direct")")
                 phase = .thinking
-                let qa = try await Router.answerQuestion(
-                    cfg, question: chatQ.query, recentTurns: recentConversationLines(),
-                    pageText: pageText, appBundle: focus?.bundle, appNotes: activeAppNotesPrompt(for: focus))
+                let qa = try await timed("Model answer", token) {
+                    try await Router.answerQuestion(
+                        cfg, question: chatQ.query, recentTurns: recentConversationLines(cfg, focus),
+                        pageText: pageText, appBundle: focus?.bundle, appNotes: activeAppNotesPrompt(for: focus))
+                }
                 try check(token)
                 times.mark(.reply)
                 bill(qa.dollars)
@@ -1217,8 +1569,9 @@ final class Agent: ObservableObject {
             if evidence?.items != currentItems { evidence = nil }
             let found = evidence?.matches ?? req.matches(currentItems)
             if found.isEmpty || (found.count == 1 && !index.controls[found[0]].valid(in: focus)) {
-                // One read-only recovery. Never replay a dispatched operation.
-                index = try await windowIndex.read(focus, force: true)
+                index = try await recover("Rescan controls", token: token) {
+                    try await windowIndex.read(focus, force: true)
+                }
                 try check(token)
                 if evidence?.items != index.items {evidence = nil}
             }
@@ -1253,13 +1606,13 @@ final class Agent: ObservableObject {
             ).message
         }
         var current: Frame?
-        let useVision = permissions.screen && focus != nil && req != nil && req?.role != .toggle && req?.role != .field
+        let useVision = permissions.screen && fixturePID == nil && focus != nil && req != nil && req?.role != .toggle && req?.role != .field
         if useVision && !visionReady {
             for _ in 0..<12 where !visionReady { try await Task.sleep(for: .milliseconds(20)) }
             try check(token)
         }
         if useVision, visionReady, let req, let focus {
-            let frame = try await capturer.capture().crop(focus.bounds)
+            let frame = try await captureForObservation(token: token).crop(focus.bounds)
             current = frame
             try check(token)
             times.mark(.frame)
@@ -1343,6 +1696,20 @@ final class Agent: ObservableObject {
             if let reply = try await screenMapLoop(routerConfig, text, snap, focus, token) {
                 return reply
             }
+            // An uncertain prior dispatch must not be replayed through another route.
+            guard times.offsets[.dispatch] == nil else {
+                throw CaptureError.failed("The plan changed after input. Check the last step before continuing.")
+            }
+            guard focus?.valid() != false else { throw CancellationError() }
+            let nextFocus = Focus()
+            let full = shouldUseFullScreen(for: text, focus: nextFocus)
+            let fresh = try await recover("Switch to visual analysis", token: token) {
+                let captured = try await capturer.capture(fresh: true)
+                guard nextFocus?.valid() != false else { throw CancellationError() }
+                return full ? captured : try captured.crop(nextFocus?.bounds)
+            }
+            return try await visual(routerConfig, text, fresh, nextFocus, fullScreen: full,
+                                    done: currentCommandSteps, token)
         }
         let fullScreen = shouldUseFullScreen(for: text, focus: focus)
         let frame: Frame
@@ -1351,10 +1718,11 @@ final class Agent: ObservableObject {
         } else if fullScreen, let snap = warmSnap, snap.isFresh(for: focus) {
             frame = snap.frame
         } else {
-            let captured = try await capturer.capture()
+            let captured = try await captureForObservation(token: token)
             frame = fullScreen ? captured : try captured.crop(focus?.bounds)
         }
-        return try await visual(routerConfig, text, frame, focus, fullScreen: fullScreen, token)
+        return try await visual(
+            routerConfig, text, frame, focus, fullScreen: fullScreen, done: currentCommandSteps, token)
     }
 
     func currentScreenSnapshot(focus: Focus?, axSeed: [Candidate], token: UInt64) async throws -> ScreenSnapshot {
@@ -1365,7 +1733,7 @@ final class Agent: ObservableObject {
             return snap
         }
         let capturedAt = ProcessInfo.processInfo.systemUptime
-        let frame = try await capturer.capture()
+        let frame = try await captureForObservation(token: token)
         try check(token)
         times.mark(.frame)
         // Pixel-verified fast reuse: skip expensive OCR when live pixels match the warmed snapshot.
@@ -1417,6 +1785,14 @@ final class Agent: ObservableObject {
     }
 
     private func runFocusedDictation(
+        _ directive: DictationDirective, focus: Focus, token: UInt64
+    ) async throws -> String? {
+        try await timed("Dictation", token) {
+            try await performRunFocusedDictation(directive, focus: focus, token: token)
+        }
+    }
+
+    private func performRunFocusedDictation(
         _ directive: DictationDirective, focus: Focus, token: UInt64
     ) async throws -> String? {
         let isChat = DictationComposer.isChatApp(bundleID: focus.bundle)
@@ -1495,10 +1871,12 @@ final class Agent: ObservableObject {
             let axText = AX.focusedEditableText(pid: focus.pid)
             let existing = axText ?? (dictationTargetPID == focus.pid ? dictationLastTyped : nil)
             recorder.recordRoute("live_dictation", detail: preferredLanguage ?? "inline")
-            let composed = try await Router.composeDictation(
-                cfg, instruction: instruction, existingText: existing,
-                activeLanguage: preferredLanguage ?? dictationTargetLanguage,
-                appBundle: focus.bundle, recentTurns: recentConversationLines())
+            let composed = try await timed("Compose text", token) {
+                try await Router.composeDictation(
+                    cfg, instruction: instruction, existingText: existing,
+                    activeLanguage: preferredLanguage ?? dictationTargetLanguage,
+                    appBundle: focus.bundle, recentTurns: [])
+            }
             try check(token)
             times.mark(.reply)
             bill(composed.dollars)
@@ -1568,28 +1946,6 @@ final class Agent: ObservableObject {
         }
     }
 
-    private static func parseDirectTypeCommand(_ raw: String) -> (text: String, submit: Bool)? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        let lower = trimmed.lowercased()
-        let prefixes = ["type ", "write ", "type in "]
-        guard let prefix = prefixes.first(where: { lower.hasPrefix($0) }) else { return nil }
-        var body = String(trimmed.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !body.isEmpty, body.count <= 400 else { return nil }
-        // Don't hijack "type hello into the search box", "type ... in chat", or inline language-switch / editing commands.
-        let bodyLow = body.lowercased()
-        if bodyLow.contains(" into ") || bodyLow.contains(" in the ") { return nil }
-        if DictationComposer.hasInlineDirective(raw) { return nil }
-        var submit = false
-        for suffix in [" and send", " and press enter", " and hit enter", " and press return", " then send", " then enter"]
-        where bodyLow.hasSuffix(suffix) {
-            body = String(body.dropLast(suffix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
-            submit = true
-            break
-        }
-        guard !body.isEmpty else { return nil }
-        return (body, submit)
-    }
-
     /// True when the user describes a visual appearance or grid position (e.g. "green car", "third video", "middle")
     /// that text-only OCR labels cannot see reliably, so Glider should jump straight to screenshot vision.
     private static func needsVisualScreenshot(for text: String) -> Bool {
@@ -1651,6 +2007,10 @@ final class Agent: ObservableObject {
             return ParsedScreenMapStep(
                 action: .native(.openURL(url, label: host), label: "Open \(host)"),
                 done: done)
+        case "web_search", "play_video", "browser", "media":
+            guard let native = ModelTools.intent(name, obj) else { return nil }
+            let detail = (obj["query"] as? String) ?? (obj["tab"] as? String) ?? (obj["action"] as? String) ?? ""
+            return ParsedScreenMapStep(action: .native(native, label: "\(name.replacingOccurrences(of: "_", with: " ")) \(detail)"), done: done)
         case "arrange_windows":
             guard let layoutRaw = (obj["layout"] as? String)?.lowercased() else { return nil }
             func cleanApp(_ key: String) -> String? {
@@ -1699,7 +2059,9 @@ final class Agent: ObservableObject {
             return ParsedScreenMapStep(
                 action: .physical(
                     ParsedCall(
-                        action: .click(x: floor(px.x), y: floor(px.y), button: .left, count: count),
+                        action: .click(
+                            x: floor(px.x), y: floor(px.y), button: (obj["button"] as? String) == "right" ? .right : .left,
+                            count: count),
                         modelSaysRisky: risky,
                         intent: intent.isEmpty ? "Click \(el.label)" : intent),
                     label: el.label, screenPoint: sp),
@@ -1792,9 +2154,11 @@ final class Agent: ObservableObject {
             return "Guide mode is active (read-only). Configure an AI provider in Settings for step-by-step visual coaching, or name a visible button to highlight it locally."
         }
         phase = .thinking
-        let reply = try await Router.guide(
-            config: cfg, command: question, appBundle: focus?.bundle, elements: candidates,
-            recentTurns: recentConversationLines(), appNotes: activeAppNotesPrompt(for: focus))
+        let reply = try await timed("Plan guidance", token) {
+            try await Router.guide(
+                config: cfg, command: question, appBundle: focus?.bundle, elements: candidates,
+                recentTurns: recentConversationLines(cfg, focus), appNotes: activeAppNotesPrompt(for: focus))
+        }
         try check(token)
         times.mark(.reply)
         bill(reply.dollars)
@@ -1836,8 +2200,9 @@ final class Agent: ObservableObject {
         var pageText: String? = (Self.looksLikeQuestion(text) && permissions.control)
             ? focus.map { AX.visiblePageText(pid: $0.pid) }
             : nil
-        let recent = recentConversationLines()
         let singleClickGoal = Self.isLikelySingleClickCommand(text)
+        var lastMessage = "Done."
+        var triedAnotherWay = false
         for _ in 0..<8 {
             try check(token)
             phase = .thinking
@@ -1850,17 +2215,18 @@ final class Agent: ObservableObject {
                 return history.isEmpty ? nil : "No visible controls. Check the result."
             }
             recorder.recordRoute("screenmap_\(config.provider.rawValue)", detail: "\(candidates.count) items")
-            let result = try await Router.screenMap(
-                config, command: text, appBundle: focus?.bundle, openApps: openApps,
-                recentTurns: recent, pageText: pageText, appNotes: activeAppNotesPrompt(for: focus),
-                elements: candidates, history: history, batch: true, fullAccess: fullAccessMode)
+            let result = try await timed("Plan actions", token) {
+                try await Router.screenMap(
+                    config, command: text, appBundle: focus?.bundle, openApps: openApps,
+                    recentTurns: recentConversationLines(config, focus), pageText: pageText, appNotes: activeAppNotesPrompt(for: focus),
+                    elements: candidates, history: history, batch: true, fullAccess: fullAccessMode)
+            }
             try check(token)
             times.mark(.reply)
             bill(result.dollars)
             let replyTrimmed = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
             if result.calls.isEmpty {
                 if replyTrimmed.contains("NEED_SCREENSHOT") {
-                    guard history.isEmpty else { return "Stopped before repeating earlier actions. Check the result." }
                     log("ScreenMap requested screenshot fallback")
                     return nil
                 }
@@ -1869,20 +2235,27 @@ final class Agent: ObservableObject {
                 }
                 return replyTrimmed.isEmpty ? "Done." : replyTrimmed
             }
-            let calls = Array(result.calls.prefix(3))
+            let calls = Array(result.calls.prefix(6))
             var shouldObserve = false
-            var lastMessage = "Done."
             var markedDone = false
             var clickedSingle = false
             var ranNative = false
             var ranPhysical = false
             var readFreshPage = false
-            for (idx, tool) in calls.enumerated() {
+            var batch = ModelTools.Batch()
+            calls: for (idx, tool) in calls.enumerated() {
                 try check(token)
+                // The rest needs the new screen, so look at it first.
+                if let next = tool["name"] as? String, !batch.allows(next) { break calls }
                 guard let name = tool["name"] as? String, let args = tool["arguments"] as? String,
                     let step = parseScreenMapCall(name: name, args: args, elements: candidates, frame: snap.frame)
                 else {
-                    return history.isEmpty ? nil : lastMessage
+                    // Tell the model once, then let the screenshot path take over with the steps done so far.
+                    guard !triedAnotherWay else { return nil }
+                    triedAnotherWay = true
+                    history.append("A tool call was not usable. Pick an ID from the current list or another tool")
+                    shouldObserve = true
+                    break calls
                 }
                 switch step.action {
                 case .answer(let answerText):
@@ -1908,11 +2281,13 @@ final class Agent: ObservableObject {
                         curName.caseInsensitiveCompare(appName) == .orderedSame,
                         !text.lowercased().contains(appName.lowercased())
                     {
+                        if idx < calls.count - 1 { continue }
                         log("Ignored redundant open_app(\(appName)); escalating to screenshot")
-                        return history.isEmpty ? nil : lastMessage
+                        return nil
                     }
                     recorder.recordRoute("action", detail: "Native · \(label)")
-                    let msg = try await natural(nativeIntent, focus, token)
+                    if executionMode == .dryRun { return "Dry run: would \(label.lowercased())." }
+                    let msg = try await attempt(nativeIntent, focus, token) ?? "\(label) needs the screen"
                     lastMessage = msg
                     ranNative = true
                     let entry = "\(label) (\(msg))"
@@ -1920,31 +2295,29 @@ final class Agent: ObservableObject {
                     currentCommandSteps.append(entry)
                     if step.done { markedDone = true }
                     shouldObserve = true
+                    batch.finished(nativeIntent)
                     if !step.done {
-                        // Give switched/launched app a moment to render before continuing.
-                        try await Task.sleep(for: .milliseconds(160))
+                        try await settle(after: nativeIntent, token)
                         try check(token)
                         focus = Focus()
                     }
                 case .physical(let call, let label, let screenPoint):
-                    // Block repeating the exact same click within 28pt — but if the model batched
-                    // `[click_element(already focused field), type_text(...)]`, skip ONLY the redundant click
-                    // and proceed to type/press the remaining actions in the batch!
+                    // Re-observe before using any step that depended on a suppressed click.
                     if let sp = screenPoint,
                         clickedPoints.contains(where: { hypot($0.x - sp.x, $0.y - sp.y) < 28 })
                     {
-                        if idx < calls.count - 1 {
-                            log("Skipped duplicate click on '\(label)'; continuing batch")
-                            continue
-                        }
-                        return lastMessage
+                        guard !triedAnotherWay else { return "Clicking “\(label)” again had no effect, so I stopped." }
+                        triedAnotherWay = true
+                        history.append("Clicking '\(label)' had no visible effect. Try another way")
+                        shouldObserve = true
+                        break calls
                     }
                     recorder.recordRoute("action", detail: "\(call.action.summary) · \(call.intent)")
                     let isIntermediate = idx < calls.count - 1
                     let effect = try await physical(
                         call, snap.frame, focus, fullScreen: true, batchedStep: isIntermediate, token)
                     ranPhysical = true
-                    lastMessage = screenPoint != nil && effect.observe ? "Clicked \(label)." : effect.message
+                    lastMessage = effect.observe ? Self.describe(call.action, label: label) : effect.message
                     if let sp = screenPoint {
                         clickedPoints.append(sp)
                         let entry = "Clicked '\(label)' @\(Int(sp.x)),\(Int(sp.y))"
@@ -1959,8 +2332,6 @@ final class Agent: ObservableObject {
                     shouldObserve = effect.observe
                     if !effect.observe { return lastMessage }
                 }
-                // After a native app/window switch in a multi-step command, re-read the new screen immediately.
-                if ranNative && !markedDone { break }
             }
             // Stop immediately with ZERO extra thinking rounds once done or a single-click navigation goal succeeded.
             if markedDone || (singleClickGoal && clickedSingle) {
@@ -1976,7 +2347,19 @@ final class Agent: ObservableObject {
             snap = try await currentScreenSnapshot(focus: focus, axSeed: [], token: token)
             if snap.elements.isEmpty && openApps.isEmpty { return "Stopped after the screen changed. Check the result." }
         }
-        return "Reached the step limit. Check the result."
+        return "Stopped after 8 rounds. Last step: \(lastMessage)"
+    }
+
+    /// What was done, in words worth reading. "Done." tells the person nothing.
+    private static func describe(_ action: AgentAction, label: String) -> String {
+        switch action {
+        case .click(_, _, let button, let count):
+            return "\(button == .right ? "Right-clicked" : count == 2 ? "Double-clicked" : "Clicked") \(label)."
+        case .typeText(let text): return "Typed “\(text.prefix(60))\(text.count > 60 ? "…" : "")”."
+        case .pressKeys: return "\(action.summary.prefix(1).uppercased())\(action.summary.dropFirst())."
+        case .scroll(_, _, _, let dy): return dy > 0 ? "Scrolled down." : "Scrolled up."
+        default: return "Done."
+        }
     }
 
     private func matchRunningApp(for text: String) -> NSRunningApplication? {
@@ -2010,6 +2393,14 @@ final class Agent: ObservableObject {
     }
 
     func native(_ control: Control, _ req: Request, _ focus: Focus, _ token: UInt64, suggested: Bool)
+        async throws -> String
+    {
+        try await timed(control.item.role == .toggle ? "Set switch" : "Use control", token, verify: true) {
+            try await performNative(control, req, focus, token, suggested: suggested)
+        }
+    }
+
+    private func performNative(_ control: Control, _ req: Request, _ focus: Focus, _ token: UInt64, suggested: Bool)
         async throws -> String
     {
         try check(token)
@@ -2062,29 +2453,33 @@ final class Agent: ObservableObject {
                 self.turn.accepts(token) && control.valid(in: focus)
             }
         } else {
-            let result = control.perform(op)
-            guard result == .success else {
-                return "Accessibility could not confirm the action (\(result.rawValue)). No retry."
+            var result = control.perform(op)
+            if result == .actionUnsupported, op == .press, c.role == .toggle,
+               case .toggle(let desired?) = req.verb, c.state == !desired {
+                result = try await recoveredSwitch(control, desired: desired, focus: focus, token: token)
+            }
+            // A timed-out AX call may already have committed in the other process.
+            // Recover by checking the original node, never by toggling it again.
+            if result == .cannotComplete {
+                recorder.recordRoute("recovery", detail: "Check state after an Accessibility timeout")
+            } else if result != .success {
+                throw CaptureError.failed("Accessibility could not confirm the action (\(result.rawValue)). No retry.")
             }
         }
-        for delay in [0, 12, 24, 48, 96, 180, 300, 400] {
-            if delay > 0 { try await Task.sleep(for: .milliseconds(delay)) }
-            try check(token)
-            if control.verified(op, in: focus) {
-                completed += 1
-                windowIndex.update(control)
-                times.mark(.verified)
-                return "Verified \(c.label)."
+        let confirmed = try await verify(token, within: 1.5) {
+            if c.role != .row && !focus.valid() { throw CancellationError() }
+            if c.role == .button || c.role == .link, AX.title(control.node) != c.label {
+                throw CaptureError.failed("The control changed. I couldn’t verify the result.")
             }
-            if c.role == .button || c.role == .link {
-                if !focus.valid() || AX.title(control.node) != c.label {
-                    return strictConfirmations ? "Control changed. Outcome unverified." : "Clicked \(c.label)."
-                }
-            }
+            return control.verified(op, in: focus)
         }
-        return strictConfirmations
-            ? "Action dispatched. I couldn't verify the result, so I stopped."
-            : "Clicked \(c.label)."
+        guard confirmed else {
+            throw CaptureError.failed("I couldn’t verify “\(c.label)”. Stopped without repeating the action.")
+        }
+        completed += 1
+        windowIndex.update(control)
+        times.mark(.verified)
+        return "Verified \(c.label)."
     }
 
     private static func isSafeNavigationKey(_ combo: KeyCombo, inSendingApp: Bool) -> Bool {
@@ -2175,6 +2570,12 @@ final class Agent: ObservableObject {
         return false
     }
     func review(_ detail: String, _ token: UInt64) async throws {
+        try await timed("Await approval", token) {
+            try await performReview(detail, token)
+        }
+    }
+
+    private func performReview(_ detail: String, _ token: UInt64) async throws {
         try check(token)
         phase = .needsYou
         let reviewStart = ProcessInfo.processInfo.systemUptime
@@ -2208,6 +2609,15 @@ final class Agent: ObservableObject {
         let observe: Bool
     }
     private func physical(
+        _ call: ParsedCall, _ frame: Frame, _ focus: Focus?, fullScreen: Bool = false, batchedStep: Bool = false,
+        _ token: UInt64
+    ) async throws -> Effect {
+        try await timed(call.action.timingLabel, token, verify: true) {
+            try await performPhysical(call, frame, focus, fullScreen: fullScreen, batchedStep: batchedStep, token)
+        }
+    }
+
+    private func performPhysical(
         _ call: ParsedCall, _ frame: Frame, _ focus: Focus?, fullScreen: Bool = false, batchedStep: Bool = false,
         _ token: UInt64
     ) async throws -> Effect {
@@ -2258,6 +2668,7 @@ final class Agent: ObservableObject {
         }
         let label = before.map(AX.title) ?? ""
         let targetBundle = before.flatMap(AX.ownerBundle) ?? focus?.bundle
+        var baselineFrame = frame
         let original = frame.fingerprint(around: point)
         let keyboard = point == nil
         let click: Bool = {
@@ -2308,6 +2719,15 @@ final class Agent: ObservableObject {
                 throw CaptureError.failed("Target changed. Ask again.")
             }
         }
+        // Earlier calls in a batch may have changed the screen since the model saw it.
+        // For keys, compare against the field immediately before input, not the pre-click frame.
+        if keyboard && !strictConfirmations {
+            let fresh = try await capturer.capture(fresh: true)
+            let baseline = fullScreen ? fresh : try fresh.crop(focus?.bounds)
+            try check(token)
+            guard valid(), baseline.mapping == frame.mapping else { throw CancellationError() }
+            baselineFrame = baseline
+        }
         phase = .acting
         times.mark(.dispatch)
         let actionDetail: String = {
@@ -2322,12 +2742,16 @@ final class Agent: ObservableObject {
             panel.resignKey()
         }
         if let point { overlay.feedback(point, duration: actionSpeed.pointerDuration) }
+        let originalToggle = before.flatMap { AX.role($0) == .toggle ? AX.state($0) : nil }
         switch call.action {
         case .click(_, _, let button, let count):
             if executionMode == .background, button == .left, count == 1, let before,
-                AX.actions(before).contains(kAXPressAction as String),
-                AXUIElementPerformAction(before, kAXPressAction as CFString) == .success
+                AX.actions(before).contains(kAXPressAction as String)
             {
+                let result = AXUIElementPerformAction(before, kAXPressAction as CFString)
+                guard result == .success || result == .cannotComplete else {
+                    throw CaptureError.failed("Background press failed. Stopped without clicking again.")
+                }
                 recorder.recordRoute("bg_ax_press", detail: label)
             } else {
                 try await hands.click(at: point!, button: button, count: count, valid: valid)
@@ -2336,17 +2760,18 @@ final class Agent: ObservableObject {
             if executionMode != .background { hands.move(to: point!) }
         case .scroll(_, _, let dx, let dy): hands.scroll(at: point!, dx: dx, dy: dy)
         case .typeText(let text):
+            excludeFromSession = true
             let isChat = DictationComposer.isChatApp(bundleID: focus?.bundle)
             if executionMode == .background, let before,
                 ["AXTextField", "AXTextArea", "AXComboBox"].contains(AX.text(before, "AXRole") ?? ""),
                 let existing = AX.text(before, "AXValue")
             {
                 let nextVal = existing + text
-                if AXUIElementSetAttributeValue(before, kAXValueAttribute as CFString, nextVal as CFTypeRef) == .success {
-                    recorder.recordRoute("bg_ax_type", detail: "Background AX insert")
-                } else {
-                    try await hands.type(text, shiftReturnForNewline: isChat, valid: valid)
+                let result = AXUIElementSetAttributeValue(before, kAXValueAttribute as CFString, nextVal as CFTypeRef)
+                guard result == .success || result == .cannotComplete else {
+                    throw CaptureError.failed("Background insert failed. Stopped without typing again.")
                 }
+                recorder.recordRoute("bg_ax_type", detail: "Background AX insert")
             } else {
                 try await hands.type(text, shiftReturnForNewline: isChat, valid: valid)
             }
@@ -2366,51 +2791,35 @@ final class Agent: ObservableObject {
         try check(token)
         if case .move = call.action { return Effect(message: "Pointer moved.", observe: true) }
         screenSnapshot = nil
-        if batchedStep && !strictConfirmations {
-            try await Task.sleep(for: .milliseconds(120))
-            try check(token)
-            return Effect(message: "Done.", observe: true)
-        }
-        let delays = strictConfirmations ? [25, 45, 70, 110, 160, 240] : [25, 45, 75, 120]
-        for delay in delays {
-            try await Task.sleep(for: .milliseconds(delay))
-            try check(token)
-            if let focus, !focus.valid() {
-                if strictConfirmations {
-                    return Effect(message: "Window changed. Check the result.", observe: false)
-                }
-                return Effect(message: "Screen updated.", observe: true)
+        // Prefer the target's state over screen motion. A blinking caret elsewhere
+        // cannot prove that a checkbox changed or that the requested field has focus.
+        if case .click(_, _, .left, 1) = call.action, let before,
+            originalToggle != nil || AX.role(before) == .field
+        {
+            let matched = try await verify(token, within: 1.2) {
+                guard focus?.valid() != false else { throw CancellationError() }
+                if let old = originalToggle { return AX.state(before) == !old }
+                return AX.bool(before, "AXFocused") == true
             }
-            let captured = try await capturer.capture()
-            let after = fullScreen ? captured : try captured.crop(focus?.bounds)
-            try check(token)
-            if FrameGate.differs(
-                original, after.fingerprint(around: point), pixelThreshold: 12, fraction: 0.003)
-            {
-                return Effect(message: "Done.", observe: true)
-            }
+            guard matched else { throw CaptureError.failed("Couldn’t confirm the control changed. Stopped without retrying.") }
+            times.mark(.verified)
+            completed += 1
+            return Effect(message: "Verified the control state.", observe: true)
         }
-        if !strictConfirmations {
-            switch call.action {
-            case .click, .typeText, .pressKeys, .scroll:
-                // Clicking an empty text field or triggering a web page load often changes <0.3% pixels
-                // in the first 265 ms; always allow multi-step workflows (click -> type -> return) to continue.
-                return Effect(message: "Done.", observe: true)
-            default:
-                break
-            }
-        }
-        return Effect(
-            message: strictConfirmations ? "No visible change detected. Stopped without retrying." : "Done.",
-            observe: false)
+        let message = try await observeTransition(from: baselineFrame, at: point, focus: focus,
+                                                  fullScreen: fullScreen, batchedStep: batchedStep, token: token)
+        return Effect(message: message, observe: true)
     }
 
     private func visual(
-        _ config: RouterConfig, _ text: String, _ initial: Frame, _ initialFocus: Focus?, fullScreen: Bool, _ token: UInt64
+        _ config: RouterConfig, _ text: String, _ initial: Frame, _ initialFocus: Focus?, fullScreen: Bool,
+        done: [String] = [], _ token: UInt64
     ) async throws -> String {
         var current = initial
         var focus = initialFocus
-        var history: [String] = []
+        // Marked, so doing the same thing once more is not taken for a repeat.
+        var history = done.map { "Already done: \($0)" }
+        var triedAnotherWay = false
         var tier: VisionTier = preferDetail ? .detail : .budget
         let maxSteps = strictConfirmations ? 5 : 10
         let allowBatch = !strictConfirmations
@@ -2425,9 +2834,12 @@ final class Agent: ObservableObject {
             log("Vision · \(config.provider.shortName) (\(activeModel))")
             recorder.recordRoute("vision_\(config.provider.rawValue)", detail: activeModel)
             var activeFrame = current
-            var result = try await Router.vision(
-                config, command: text, frame: activeFrame, history: history, tier: tier, batch: allowBatch,
-                appNotes: activeAppNotesPrompt(for: focus))
+            var result = try await timed("Visual reasoning", token) {
+                try await Router.vision(
+                    config, command: text, frame: activeFrame, history: history, tier: tier, batch: allowBatch,
+                    recentTurns: recentConversationLines(config, focus),
+                    appNotes: activeAppNotesPrompt(for: focus))
+            }
             try check(token)
             times.mark(.reply)
             bill(result.dollars)
@@ -2436,17 +2848,24 @@ final class Agent: ObservableObject {
                 tier = .detail
                 log("More visual detail requested · \(config.effectiveDetailModel)")
                 recorder.recordRoute("vision_detail_\(config.provider.rawValue)", detail: config.effectiveDetailModel)
-                let captured = try await capturer.capture(fresh: true)
+                let captured = try await captureForObservation(fresh: true, token: token)
                 current = fullScreen ? captured : try captured.crop(focus?.bounds)
                 activeFrame = current
                 try check(token)
-                result = try await Router.vision(
-                    config, command: text, frame: activeFrame, history: history, tier: tier, batch: allowBatch,
-                    appNotes: activeAppNotesPrompt(for: focus))
+                result = try await timed("Visual reasoning", token) {
+                    try await Router.vision(
+                        config, command: text, frame: activeFrame, history: history, tier: tier, batch: allowBatch,
+                        recentTurns: recentConversationLines(config, focus),
+                        appNotes: activeAppNotesPrompt(for: focus))
+                }
                 try check(token)
                 bill(result.dollars)
             }
-            if result.calls.isEmpty { return result.text.isEmpty ? "Done." : result.text }
+            if result.calls.isEmpty {
+                let answer = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if history.isEmpty && !answer.isEmpty && answer != "Done." { lastTurnWasAnswer = true }
+                return answer.isEmpty ? "No further action proposed." : answer
+            }
             let calls = allowBatch ? Array(result.calls.prefix(3)) : result.calls
             if !allowBatch && calls.count != 1 { return "Stopped before taking multiple actions." }
             var shouldObserve = false
@@ -2457,19 +2876,28 @@ final class Agent: ObservableObject {
                     return "Stopped on invalid action."
                 }
                 let parsed = try Tools.parse(name: name, argumentsJSON: args, mapping: activeFrame.mapping)
-                if history.contains(parsed.action.summary) && calls.count == 1 { return "Stopped before repeating an action." }
+                let isScroll = if case .scroll = parsed.action { true } else { false }
+                if history.contains(parsed.action.summary), !isScroll {
+                    guard !triedAnotherWay, !strictConfirmations else {
+                        return "Repeating “\(parsed.action.summary)” had no effect, so I stopped."
+                    }
+                    triedAnotherWay = true
+                    history.append("That did nothing the first time. Try another way")
+                    shouldObserve = true
+                    break
+                }
                 recorder.recordRoute("action", detail: "\(parsed.action.summary) · \(parsed.intent)")
                 let isIntermediate = idx < calls.count - 1
                 let effect = try await physical(
                     parsed, activeFrame, focus, fullScreen: fullScreen, batchedStep: isIntermediate, token)
-                lastMessage = effect.message
+                lastMessage = effect.observe ? Self.describe(parsed.action, label: parsed.intent) : effect.message
                 history.append(parsed.action.summary)
                 shouldObserve = effect.observe
                 if !effect.observe { return lastMessage }
             }
             guard shouldObserve else { return lastMessage }
             if !strictConfirmations { focus = Focus() }
-            let captured = try await capturer.capture(fresh: true)
+            let captured = try await captureForObservation(fresh: true, token: token)
             current = fullScreen ? captured : try captured.crop(focus?.bounds)
         }
         return "Reached the step limit. Check the result."
@@ -2700,7 +3128,7 @@ final class Agent: ObservableObject {
                 } catch {
                     guard turn.accepts(epoch) else { return }
                     socket.send(Realtime.toolResult(callID: id, output: "Stopped. No retry."))
-                    finish(error.localizedDescription)
+                    finish(error.localizedDescription, error: error.localizedDescription)
                 }
             }
         case .error(let s):
