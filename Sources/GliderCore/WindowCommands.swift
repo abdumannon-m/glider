@@ -88,10 +88,12 @@ public struct StepTimes {
         case controls, frame, reply, dispatch, verified
     }
     public private(set) var offsets: [Stage: Double] = [:]
+    public private(set) var verifications = 0
     public private(set) var reviewMS = 0.0
     private let start: TimeInterval
     public init(now: TimeInterval = ProcessInfo.processInfo.systemUptime) { start = now }
     public mutating func mark(_ stage: Stage, now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        if stage == .verified { verifications += 1 }
         if offsets[stage] == nil { offsets[stage] = max(0, now - start) * 1000 }
     }
     public mutating func reviewed(since: TimeInterval, now: TimeInterval = ProcessInfo.processInfo.systemUptime)

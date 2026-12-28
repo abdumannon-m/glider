@@ -187,7 +187,7 @@ struct PanelView: View {
         [agent.pending == nil ? 0 : 1, agent.inputMutedDevice == nil ? 0 : 1, agent.permissions.allGood ? 0 : 1,
          min(3, (agent.said.count + 47) / 48),           // roughly how many lines the message takes
          min(6, agent.listedControls.count),
-         showActivityLog ? min(5, agent.activity.count) : 0,
+         showActivityLog ? min(5, agent.activity.count) : 0, min(5, agent.timeline.entries.count),
          isWorking ? 1 : 0, isVoiceLive ? 1 : 0]
     }
 
@@ -448,7 +448,7 @@ struct PanelView: View {
         .padding(.top, 5)
         .padding(.horizontal, isExpanded ? 12 : 5)
         .padding(.bottom, isExpanded ? 12 : 5)
-        .frame(width: isExpanded ? 360 : 52, alignment: .top)
+        .frame(width: isExpanded ? 386 : 52, alignment: .top)
         .background(shape.fill(.ultraThickMaterial).shadow(color: .black.opacity(0.35), radius: 14, y: 6))
         .clipShape(shape)
         .overlay(shape.strokeBorder(.white.opacity(isWorking ? 0 : 0.14), lineWidth: 1))
@@ -611,8 +611,11 @@ struct PanelView: View {
                 }.frame(height: min(CGFloat(agent.listedControls.count) * 20, 120))
             }
 
-            if !agent.lastCost.isEmpty && !agent.dictating && agent.pending == nil {
-                Text(agent.lastCost).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            if agent.pending == nil && (!agent.dictating || agent.visualStatus != nil) {
+                SessionStrip()
+            }
+            if agent.pending == nil && (!agent.timeline.entries.isEmpty || agent.pausedCount > 0) {
+                TimelinePanel()
             }
             if showActivityLog && !agent.activity.isEmpty && agent.pending == nil && agent.listedControls.isEmpty { activityList }
         }
@@ -845,6 +848,7 @@ private struct IslandPill: ButtonStyle {
     let fill: Color
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
+            .fixedSize()
             .font(.system(size: 11.5, weight: .semibold))
             .foregroundStyle(.white)
             .padding(.horizontal, 10)
@@ -896,6 +900,7 @@ struct SettingsView: View {
     @State private var preferDetail = false
     @State private var confirmEveryAction = false
     @State private var sessionRecording = false
+    @State private var rememberSession = false
     @State private var apple = false
     @State private var remember = false
     @State private var mode: Engine = .budget
@@ -1205,7 +1210,18 @@ struct SettingsView: View {
                             Toggle("Confirm every click", isOn: $confirmEveryAction)
                             Toggle("Prepare screen text while speaking", isOn: $primeVision)
                             if mode == .budget {
-                                Toggle("Start visual tasks with high-detail model (\(provider.defaultDetailModel))", isOn: $preferDetail)
+                                Toggle("Resume AI session after quitting", isOn: $rememberSession)
+                                Text("Keep up to eight short requests and results in this Mac’s Keychain. Context expires after 30 minutes and is shared only with the matching AI configuration and app.")
+                                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                                if agent.aiSession.count > 0 || agent.sessionStorageError {
+                                    Button("Forget AI session") { agent.resetSession() }
+                                }
+                                if agent.sessionStorageError {
+                                    Text("Keychain update failed. Unlock your Keychain and retry.").foregroundStyle(.orange)
+                                }
+                                Text("Try “play chess here” or “visual task” followed by a goal in Drive. These tasks use the detail model and ask before sending window images.")
+                                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                                Toggle("Start ordinary screenshot requests with high-detail model (\(provider.defaultDetailModel))", isOn: $preferDetail)
                                 TextField("Detail model override (optional)", text: $customDetailModel)
                                     .font(.system(size: 11.5))
                             }
@@ -1270,6 +1286,7 @@ struct SettingsView: View {
                     if hasKey {
                         Button("Remove \(provider.shortName) key", role: .destructive) {
                             KeyStore.delete(for: provider)
+                            agent.resetSession()
                             hasKey = false
                         }
                     }
@@ -1279,7 +1296,12 @@ struct SettingsView: View {
                         if !key.isEmpty {
                             hasKey = KeyStore.save(key.trimmingCharacters(in: .whitespacesAndNewlines), for: provider)
                         }
-                        if agent.isOn { agent.stop() }
+                        let changedAI = agent.aiProvider != provider || agent.mode != mode || !key.isEmpty
+                            || agent.customModel != customModel || agent.customDetailModel != customDetailModel
+                            || agent.customBaseURL != customBaseURL
+                        if agent.isOn { agent.stop(clearSession: changedAI) }
+                        else if changedAI { agent.resetSession() }
+                        if rememberSession != agent.rememberSession { agent.rememberSession = rememberSession }
                         agent.aiProvider = provider
                         agent.customModel = customModel.trimmingCharacters(in: .whitespacesAndNewlines)
                         agent.customDetailModel = customDetailModel.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1360,6 +1382,7 @@ struct SettingsView: View {
             preferDetail = agent.preferDetail
             confirmEveryAction = agent.confirmEveryAction
             sessionRecording = agent.sessionRecordingEnabled
+            rememberSession = agent.rememberSession
             privateBundle = agent.privateModeBundleID
             privateAppName = agent.privateModeAppName
             appNotesEnabled = agent.appNotesEnabled

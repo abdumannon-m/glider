@@ -69,7 +69,7 @@ enum Doctor {
 
         var displayCount: UInt32 = 0
         CGGetActiveDisplayList(0, nil, &displayCount)
-        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? MCPProtocol.serverVersion
         return Report(
             version: version,
             macosVersion: ProcessInfo.processInfo.operatingSystemVersionString,

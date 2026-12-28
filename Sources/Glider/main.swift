@@ -123,7 +123,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 // Headless CLI utilities: `--version`, `--help`, `--doctor`, `--mcp`, `--selftest`.
 if CommandLine.arguments.contains("--version") {
-    let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
+    let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? MCPProtocol.serverVersion
     print("Glider \(ver)")
     exit(0)
 }

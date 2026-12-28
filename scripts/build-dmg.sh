@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-TAG="${1:-v1.0.0}"
+TAG="${1:-v1.2.0}"
 APP="build/Glider.app"
 DMG="build/Glider-macOS.dmg"
 ZIP="build/Glider-${TAG}-macos.zip"

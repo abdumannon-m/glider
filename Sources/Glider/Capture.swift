@@ -282,3 +282,65 @@ enum LocalVision {
                     imageWidth: 640, imageHeight: 400), image: image, display: 0))
     }
 }
+
+/// Long-running work stays on one exact window. A display filter that includes one app can
+/// produce different origins in SCStream and SCScreenshotManager on newer macOS versions.
+@MainActor final class WindowFeed {
+    private let output = LatestSurface()
+    private let filter: SCContentFilter
+    private let config: SCStreamConfiguration
+    private let display: CGDirectDisplayID
+    private let bounds: CGRect
+    private var stream: SCStream?
+
+    init(pid: pid_t, bounds: CGRect, display: CGDirectDisplayID) async throws {
+        guard ScreenCapturer.hasPermission else { throw CaptureError.noPermission }
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        try Task.checkCancellation()
+        let matches = content.windows.filter {
+            $0.owningApplication?.processID == pid && $0.isOnScreen &&
+            abs($0.frame.minX - bounds.minX) < 2 && abs($0.frame.minY - bounds.minY) < 2 &&
+            abs($0.frame.width - bounds.width) < 2 && abs($0.frame.height - bounds.height) < 2
+        }
+        guard matches.count == 1, let target = matches.first else {
+            throw CaptureError.failed("Couldn’t isolate one visible task window.")
+        }
+        self.bounds = bounds
+        self.display = display
+        filter = SCContentFilter(desktopIndependentWindow: target)
+        config = SCStreamConfiguration()
+        let size = ScreenMapping.imageSize(displayWidth: bounds.width * 2, displayHeight: bounds.height * 2, maxSide: 1280)
+        config.width = size.0
+        config.height = size.1
+        config.ignoreShadowsSingleWindow = true
+        config.showsCursor = false
+        config.minimumFrameInterval = CMTime(value: 1, timescale: 15)
+        config.queueDepth = 3
+        let stream = SCStream(filter: filter, configuration: config, delegate: output)
+        try stream.addStreamOutput(output, type: .screen, sampleHandlerQueue: DispatchQueue(label: "glider.task.frames"))
+        try await stream.startCapture()
+        self.stream = stream
+    }
+
+    func stop() {
+        if let stream { Task { try? await stream.stopCapture() } }
+        stream = nil
+    }
+
+    func capture(fresh: Bool) async throws -> Frame {
+        try Task.checkCancellation()
+        guard stream != nil, !output.stopped, ScreenCapturer.hasPermission else { throw CaptureError.noDisplay }
+        var buffered: CGImage?
+        if !fresh, let pixel = output.current {
+            _ = VTCreateCGImageFromCVPixelBuffer(pixel, options: nil, imageOut: &buffered)
+        }
+        let image: CGImage
+        if let buffered { image = buffered }
+        else { image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config) }
+        guard image.width == config.width, image.height == config.height else { throw VisualProblem.moved }
+        let mapping = ScreenMapping(displayX: bounds.minX, displayY: bounds.minY,
+                                    displayWidth: bounds.width, displayHeight: bounds.height,
+                                    imageWidth: image.width, imageHeight: image.height)
+        return Frame(mapping: mapping, image: image, display: display)
+    }
+}

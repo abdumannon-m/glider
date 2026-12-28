@@ -77,7 +77,7 @@ extension Agent {
         var message = ""
         for i in steps.indices {
             try check(token)
-            let c = controls[i]
+            var c = controls[i]
             guard focus.valid() else { throw CancellationError() }
             if i > 0 || !suggested.isEmpty {
                 let current = try await windowIndex.read(focus, force: true)
@@ -86,9 +86,17 @@ extension Agent {
                     $0.item.role == c.item.role
                         && Request.normalize($0.item.label) == Request.normalize(c.item.label)
                 }
-                guard current.complete, matches.count == 1, matches[0].id == c.id, matches[0].item == c.item,
-                    c.valid(in: focus)
+                guard current.complete, matches.count == 1, let match = matches.first, match.id == c.id,
+                      CFEqual(match.node, c.node), CFEqual(match.labelNode, c.labelNode),
+                      match.item.label == c.item.label, match.item.state == c.item.state, match.valid(in: focus)
                 else { return "Stopped after \(i) steps. The next target changed." }
+                if match.item.rect != c.item.rect {
+                    guard case .control = steps[i], match.item.role == .toggle,
+                          match.operation(requests[i].verb) == .press else {
+                        return "Stopped after \(i) steps. The next target moved."
+                    }
+                    c = try await recover("Relocate switch", token: token) { match }
+                }
             }
             let count = completed
             switch steps[i] {

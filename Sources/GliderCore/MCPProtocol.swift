@@ -6,7 +6,7 @@ import Foundation
 public enum MCPProtocol {
     public static let protocolVersion = "2024-11-05"
     public static let serverName = "glider"
-    public static let serverVersion = "1.0.0"
+    public static let serverVersion = "1.2.0"
 
     public struct Request: Sendable {
         public let id: AnySendable?

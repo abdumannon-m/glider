@@ -39,6 +39,9 @@ enum SpeechLanguage: String, CaseIterable {
     var onAudioLevel: ((Float) -> Void)?
     var onZeroAudio: (() -> Void)?
     var onSpeechEnd: ((String, TimeInterval, Double, Double) -> Void)?
+    /// A short pause in the middle of listening, with the words heard so far. The microphone stays on.
+    var onPause: ((String) -> Void)?
+    private var pausedText = ""
     func stop() {
         id = UUID()
         notifyTimeout = nil
@@ -52,6 +55,7 @@ enum SpeechLanguage: String, CaseIterable {
         onAudioLevel = nil
         onZeroAudio = nil
         onSpeechEnd = nil
+        onPause = nil
         finish(notify: false)
         recognition?.cancel()
         recognition = nil
@@ -160,12 +164,15 @@ enum SpeechLanguage: String, CaseIterable {
         let audioLevel = onAudioLevel
         let zeroAudio = onZeroAudio
         let speechEnd = onSpeechEnd
+        let pause = onPause
         stop()
         onAudioStart = audioStart
         onAudioBuffer = audioBuffer
         onAudioLevel = audioLevel
         onZeroAudio = zeroAudio
         onSpeechEnd = speechEnd
+        onPause = pause
+        pausedText = ""
         endpoint = SpeechEndpoint(quietThreshold: quietThreshold)
         hasWords = false
         latestText = ""
@@ -287,6 +294,11 @@ enum SpeechLanguage: String, CaseIterable {
                     let now = ProcessInfo.processInfo.systemUptime
                     if now - self.lastWordsChangedAt >= staleLimit {
                         self.finish(trigger: "auto_pause", adjustedEnd: self.lastWordsChangedAt)
+                    } else if self.pausedText != self.latestText,
+                        SpeechEndpoint.isShortPause(quiet: self.endpoint.quiet, sinceTextChanged: now - self.lastTextChangedAt)
+                    {
+                        self.pausedText = self.latestText
+                        self.onPause?(self.latestText)
                     }
                 }
             }
